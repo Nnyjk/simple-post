@@ -190,7 +190,10 @@ export function renderReleaseSection(titles) {
  * @returns {string}
  */
 export function renderReleaseNotes(titles, version) {
-  return `## Simple Post v${version}\n\n${renderReleaseSection(titles)}\n`;
+  // 标题行一起写：草案正文为空时走的是这一支，`mergeReleaseBody` 下一次靠
+  // `### 这一版的改动` 找到要替换的那一节。漏了它，反复 `--notes` 补救就会
+  // 把改动小节一份份前置。
+  return `## Simple Post v${version}\n\n### 这一版的改动\n\n${renderReleaseSection(titles)}\n`;
 }
 
 /**
@@ -199,6 +202,8 @@ export function renderReleaseNotes(titles, version) {
  * 为什么不是整份替换：`release.yml` 的 `releaseBody` 里除了 `### 这一版的改动`
  * 占位（本节由这个脚本填）还有安装说明与容器镜像段落，那是用户真正要照着做的部分。
  * `gh release edit --notes-file` 是整份覆盖，故先把占位一节换掉再交出去。
+ * 草案正文为空时（没从模板建）由 `renderReleaseNotes` 自己写这个占位标题，
+ * 两条路写出来的正文结构一致，反复补救不会被前置第二份。
  *
  * 占位节的边界是「`### 这一版的改动` 那一行」到「下一个真标题之前」。
  * 找不到那个标题（模板改过）时不猜，把改动小节连同标题放在正文最前面 —— 连标题一起写，

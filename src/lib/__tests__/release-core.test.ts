@@ -111,6 +111,14 @@ test('空输入与全是发版提交：正文不是空字符串', () => {
   assert.equal(notes.trimEnd(), `## Simple Post v0.1.40\n\n${section}`);
 });
 
+test('草案正文为空时写出的说明，再合一次不会被前置第二份', () => {
+  const first = renderReleaseNotes(TITLES, '0.1.41');
+  const second = mergeReleaseBody(first, renderReleaseSection(TITLES));
+  assert.equal(second.split('### 这一版的改动').length, 2, '占位标题只应有一个');
+  assert.equal(second.split('### 新功能').length, 2, '小节只应有一份');
+  assert.equal(second.trimEnd(), first.trimEnd());
+});
+
 test('解析版本号：patch（或省略）与显式逃生口两条路', () => {
   assert.equal(resolveNextVersion('0.1.39', 'patch'), '0.1.40');
   assert.equal(
