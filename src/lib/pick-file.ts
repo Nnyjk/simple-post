@@ -25,8 +25,43 @@ export interface PickedFile {
   name: string;
   /** 字节数。浏览器形态靠它声明上传长度，服务端据它写 `Content-Length`。 */
   size?: number;
+  /** 文件的 MIME 类型。线上那份 `Content-Type` 用它，缺省 `application/octet-stream`。 */
+  contentType: string;
   /** 字节本体。只有浏览器形态有；调用方交给 `rememberUpload` 暂存。 */
   file?: File;
+}
+
+/**
+ * 按扩展名认 MIME 类型。浏览器给得出 `File.type` 时直接用它，给不出（桌面形态没有 `File`，
+ * 或系统没登记这个扩展名）才落到这张表。
+ */
+const CONTENT_TYPE_BY_EXTENSION: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  bmp: 'image/bmp',
+  ico: 'image/x-icon',
+  svg: 'image/svg+xml',
+  pdf: 'application/pdf',
+  zip: 'application/zip',
+  gz: 'application/gzip',
+  tar: 'application/x-tar',
+  json: 'application/json',
+  xml: 'application/xml',
+  txt: 'text/plain',
+  csv: 'text/csv',
+  html: 'text/html',
+  yaml: 'application/yaml',
+  yml: 'application/yaml',
+};
+
+/** 文件自己的 MIME 类型：`hint`（`File.type`）优先，其次按扩展名，都说不出就是八位字节流。 */
+export function fileContentType(name: string, hint?: string): string {
+  if (hint) return hint;
+  const ext = name.split('.').pop()?.toLowerCase() ?? '';
+  return CONTENT_TYPE_BY_EXTENSION[ext] ?? 'application/octet-stream';
 }
 
 /** 路径的最后一段。Windows 上是 `\` 分隔，故两种都认。 */
@@ -68,11 +103,18 @@ export async function pickLocalFile(): Promise<PickedFile | null> {
   if (!IS_TAURI_SHELL) {
     const file = await pickWithInput();
     if (!file) return null;
-    return { path: '', name: file.name, size: file.size, file };
+    return {
+      path: '',
+      name: file.name,
+      size: file.size,
+      contentType: fileContentType(file.name, file.type),
+      file,
+    };
   }
 
   const { open } = await import('@tauri-apps/plugin-dialog');
   const picked = await open({ multiple: false, directory: false });
   if (typeof picked !== 'string') return null;
-  return { path: picked, name: baseName(picked) };
+  const name = baseName(picked);
+  return { path: picked, name, contentType: fileContentType(name) };
 }

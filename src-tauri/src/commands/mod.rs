@@ -30,8 +30,9 @@ mod http;
 // 导入 / 导出的四个入口。逻辑在 `crate::interchange_api`（server crate），这里只是
 // Tauri 侧的薄壳——REST 路由调的是同一批函数。
 mod interchange;
-// 日志导出的两个入口。逻辑在 `crate::log_api`（server crate），这里只是 Tauri 侧的薄壳。
+// 模块与集合上的默认 Header / 鉴权，以及它们关掉的上级条目。
 mod defaults;
+// 日志导出的两个入口。逻辑在 `crate::log_api`（server crate），这里只是 Tauri 侧的薄壳。
 mod logs;
 mod mcp_auto_start;
 mod mcp_capability;

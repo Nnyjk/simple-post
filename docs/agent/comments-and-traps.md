@@ -11,7 +11,7 @@
 
 Identifiers, keywords, API names, column names and wire strings stay as written: they are not translatable prose. A comment that must quote code should quote the smallest fragment that carries the constraint.
 
-Comments are not free. The repo-wide ratio is about 24 comment lines per 100 code lines, and a few files sit above 100%. Before adding a comment, check that it carries a constraint the code cannot show on its own; otherwise it is a third copy of something the reader can already read.
+Comments are not free. The repo-wide ratio is about 32 comment lines per 100 code lines (non-test `.rs` / `.ts` / `.tsx`, counting `//`, `///`, `//!` and block-comment lines against non-blank lines), and a few files sit above 100%. Before adding a comment, check that it carries a constraint the code cannot show on its own; otherwise it is a third copy of something the reader can already read.
 
 Three hazards specific to this repo. Several regression tests read the source **as text** (`include_str!`), and two of them do *not* skip comment lines — so a prose edit alone can turn them red:
 

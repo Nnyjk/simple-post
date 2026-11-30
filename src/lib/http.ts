@@ -296,7 +296,7 @@ export async function sendRequest(input: SendInput): Promise<ApiResponse> {
   // 请求头转成元组列表——Rust 反序列化 `Vec<(String, String)>`，web 桥对元组列表原样 JSON 编码，这是两侧唯一都能用的形状
   const headers = initHeadersToTuples(built.init.headers);
   // 请求体只有文本形态：`multipart` / `binary` 交出去的是描述（分片数组 / 文件引用），
-  // 文件字节由执行层按 `path` 现读。
+  // 文件字节由执行层按 `path` 现读，或由浏览器上传帧提供。
   const body =
     typeof built.init.body === 'string' && built.init.body.length > 0 ? built.init.body : null;
   const options: CallApiOptions = input.signal ? { signal: input.signal } : {};

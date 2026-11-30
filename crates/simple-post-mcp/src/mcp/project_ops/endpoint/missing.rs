@@ -34,13 +34,22 @@ pub(crate) fn missing_pieces(
 
     // 环境：端点行不绑定环境，故这里按项目的默认环境（最早创建的那个）算缺口
     // —— 与发送链路同一套判据。
-    let env = crate::mcp::resolve_env(pool, None, &project.id).unwrap_or(None);
+    //
+    // 读库失败不能当成「这个项目没有环境」：那会把「查不到」说成「不缺」，而调用方
+    // 拿到的空列表正是「它能发出去了」的意思。故与 `spec/ops.rs` 同一个说法。
+    let env = match crate::mcp::resolve_env(pool, None, &project.id) {
+        Ok(env) => env,
+        Err(e) => return vec![format!("could not work out what is missing: {e}")],
+    };
 
     // 模块：base URL 住在 (环境 × 模块) 的单元格里，所以要说清是哪个模块。
-    let module_id = simple_post_core::db::with_conn(pool, |c| {
+    // 同上，读库失败不等于「这个端点上没有模块」。
+    let module_id = match simple_post_core::db::with_conn(pool, |c| {
         simple_post_core::db::nodes::module_id_of(c, node_id)
-    })
-    .unwrap_or(None);
+    }) {
+        Ok(module_id) => module_id,
+        Err(e) => return vec![format!("could not work out what is missing: {e}")],
+    };
 
     // ---- base URL ----
     //

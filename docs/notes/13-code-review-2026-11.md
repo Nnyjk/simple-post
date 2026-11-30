@@ -53,7 +53,7 @@
 | --- | --- | --- |
 | Send 按钮用固定 method 色配 `text-primary-foreground`，浅色档 POST 仅 2.1:1 | `src/features/http-tester/RequestUrlBar.tsx:104` 回 `Button` 默认的 `bg-primary text-primary-foreground`；动词只由左侧药丸表达 | `npm run lint`；深/浅两档目视 |
 | 药丸实心档硬编码 `white` | `src/lib/utils.ts:97` `readableInk` 按 HSL 亮度选近黑/白，`src/components/ui/method-pill.tsx:58` 亮色背景用墨色、深色背景用白 | `src/lib/__tests__/style-guards.test.ts` 的「不写死黑与白」 |
-| 状态码文字复用块色 `statusColorVar`（固定 HSL，浅底绿字 2.3:1） | `src/lib/utils.ts:84` `statusTextClass` 改语义 token（`text-success-foreground` / `text-warning-foreground` / `text-destructive` / `text-muted-foreground`），`src/features/response-viewer/ResponseViewer.tsx:191` 与 `src/features/response-viewer/ResponseHistory.tsx:232` 改用 | 同上；对比度按 token 走主题 |
+| 状态码文字复用块色 `statusColorVar`（固定 HSL，浅底绿字 2.3:1） | `src/lib/utils.ts:100` `statusTextClass` 改语义 token（2xx `text-success-foreground` / 3xx `text-muted-foreground` / 4xx 与 5xx 同为 `text-destructive`），`src/features/response-viewer/ResponseViewer.tsx:191` 与 `src/features/response-viewer/ResponseHistory.tsx:232` 改用 | 同上；对比度按 token 走主题 |
 | 响应侧手写两颗药丸，不跟 `MethodPill` 的墨色规则 | `src/features/response-viewer/RequestSummary.tsx:86`、`src/features/response-viewer/ResponseHistory.tsx:212` 改 `<MethodPill variant="solid">` | `npm test` |
 | 标签条 `role="tab"` 无 `tabIndex`，键盘进不去 | `src/features/workspace/WorkspaceTabs.tsx:430` 补 `tabIndex={0}` 与方向键处理（`:387`），落点抽成 `src/features/workspace/tab-keyboard.ts:9` `nextTabFocusIndex`（Home/End/左右环绕） | `src/lib/__tests__/style-guards.test.ts` 第 9 条只管 hover，键盘行为靠 `WorkspaceTabs` 手测 |
 | 9 处 hover-only 控件键盘不可见 | 同一 className 串补 `focus-visible:opacity-100` / `group-focus-within:opacity-100` | `src/lib/__tests__/style-guards.test.ts` 第 9 条；9 处 `group-hover:opacity-100`（分布在 7 个文件）各有对应 focus 通道 |

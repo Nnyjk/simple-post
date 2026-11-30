@@ -4,13 +4,14 @@
 //! [`Permission::ReadCall`]。注意此处仅为项目级权限门，实际生效时与全局
 //! `mcp.policy`（默认 `read_only`）取更严格档位，故未显式放开全局策略前 AI 仍不可写。
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::domain::Permission;
 use crate::error::AppError;
 
 /// 取 `project_id` 的权限。行不存在时为 `ReadCall`，与渲染层在启动时「在被告知之前从宽」
-/// 的立场一致。
+/// 的立场一致。只有「没有这一行」退回默认：查询本身出错（锁、schema 漂移）必须照抛，
+/// 否则权限门会把一次数据库故障读成「默认只读」并继续放行。
 pub fn get(conn: &mut Connection, project_id: &str) -> Result<Permission, AppError> {
     let perm: Option<String> = conn
         .query_row(
@@ -18,7 +19,7 @@ pub fn get(conn: &mut Connection, project_id: &str) -> Result<Permission, AppErr
             params![project_id],
             |r| r.get(0),
         )
-        .ok();
+        .optional()?;
     match perm {
         Some(s) => Permission::parse(&s)
             .ok_or_else(|| AppError::Db(format!("unknown permission value in DB: {s:?}"))),

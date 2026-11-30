@@ -25,12 +25,6 @@ pub fn node_defaults_list(state: State<DbPool>) -> Result<Vec<NodeDefaults>, App
     crate::project_api::list_node_defaults(&state)
 }
 
-/// 读一个节点的继承配置。节点不存在报错；没配过回一份全空的。
-#[tauri::command]
-pub fn node_defaults_get(state: State<DbPool>, node_id: String) -> Result<NodeDefaults, AppError> {
-    crate::db::with_conn(&state, |c| crate::db::nodes::get_defaults(c, &node_id))
-}
-
 /// 改一个节点的继承配置。接口只能写后两项，带 `headers` / `auth` 会被拒。
 #[tauri::command]
 pub fn node_defaults_update(

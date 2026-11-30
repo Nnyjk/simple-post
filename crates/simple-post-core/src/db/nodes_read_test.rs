@@ -3,7 +3,7 @@
 use super::nodes_fixtures::*;
 use super::*;
 use crate::db;
-use crate::domain::ResourceNodeType;
+use crate::domain::{NodeDefaultsPatch, ResourceNodeType};
 use crate::error::AppError;
 
 #[test]
@@ -234,6 +234,19 @@ fn duplicate_copies_the_endpoint_and_its_configuration() {
     d.url = "/users".into();
     d.tags = vec!["a".into()];
     put(&pool, &e, Some(&d));
+    // 原件停用了上级的某条 Header 与继承鉴权；副本必须沿用，否则它会重新应用上级配置。
+    db::with_tx(&pool, |c| {
+        set_defaults(
+            c,
+            "e1",
+            NodeDefaultsPatch {
+                disabled_headers: Some(vec!["h1".into(), "h2".into()]),
+                auth_inherit_disabled: Some(true),
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
 
     let copy = db::with_tx(&pool, |c| duplicate(c, "e1", None)).unwrap();
     assert_ne!(copy.id, "e1", "a copy needs its own id");
@@ -249,6 +262,11 @@ fn duplicate_copies_the_endpoint_and_its_configuration() {
     assert_eq!(detail.node_id, copy.id);
     assert_eq!(detail.url, "/users");
     assert_eq!(detail.tags, vec!["a".to_string()]);
+
+    let defaults = db::with_conn(&pool, |c| get_defaults(c, &copy.id)).unwrap();
+    assert_eq!(defaults.node_id, copy.id);
+    assert_eq!(defaults.disabled_headers, vec!["h1", "h2"]);
+    assert!(defaults.auth_inherit_disabled);
 }
 
 #[test]

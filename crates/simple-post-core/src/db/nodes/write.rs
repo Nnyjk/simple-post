@@ -5,7 +5,9 @@
 
 use rusqlite::{params, Connection};
 
-use crate::domain::{EndpointDetail, ResourceNode, ResourceNodePatch, ResourceNodeType};
+use crate::domain::{
+    EndpointDetail, NodeDefaultsPatch, ResourceNode, ResourceNodePatch, ResourceNodeType,
+};
 use crate::error::AppError;
 
 use super::placement::{check_detail_agreement, validate_placement};
@@ -46,7 +48,11 @@ pub fn create(
 }
 
 /// 在同一父下复制一个 endpoint 及其配置。只限 endpoint：模块或 collection 的「副本」是个空壳。
-/// **必须在 `db::with_tx` 内调用**——节点与它的 detail 行必须一起写入，否则副本打不开。
+/// 配置有两处：`endpoint_details` 行，以及 `nodes` 上「停用了哪些上级条目」的两列
+/// （`disabled_headers` 与 `auth_inherit_disabled`）。后者不复制的话，副本会重新应用
+/// 原件特意关掉的继承配置。
+///
+/// **必须在 `db::with_tx` 内调用**——节点、它的 detail 行与这两列必须一起写入，否则副本打不开。
 ///
 /// `new_id` 让调用方命名副本；`None` 在此生成一个，那正无状态调用方（MCP 工具）要的。桌面 UI
 /// 传自己的 id，因为它做的是**乐观**复制：在本调用返回之前就把行写进 store、激活标签页并把
@@ -64,6 +70,7 @@ pub fn duplicate(
         )));
     }
     let detail = super::super::endpoint_details::get(conn, id)?;
+    let defaults = super::defaults::get_defaults(conn, id)?;
     let now = crate::domain::now_ms();
     let copy_id = new_id
         .map(str::to_string)
@@ -113,6 +120,17 @@ pub fn duplicate(
         ..detail
     };
     create(conn, &copy, Some(&copied_detail))?;
+    // 副本沿用原件「停用了哪些上级条目」：接口行的前两列恒为默认值，故只写后两列，
+    // 这正是 `set_defaults` 对 endpoint 允许的范围。
+    super::defaults::set_defaults(
+        conn,
+        &copy.id,
+        NodeDefaultsPatch {
+            disabled_headers: Some(defaults.disabled_headers),
+            auth_inherit_disabled: Some(defaults.auth_inherit_disabled),
+            ..Default::default()
+        },
+    )?;
     get(conn, &copy.id)
 }
 

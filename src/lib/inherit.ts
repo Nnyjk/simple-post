@@ -73,7 +73,7 @@ const EMPTY_DEFAULTS: Pick<
 /**
  * 祖先链，外 → 内，**不含** `node` 自己。没有配置记录的节点按全空算。
  *
- * `node` 为 `null`（草稿还没落进树）时回空链：草稿没有 `parentId` 可上溯。
+ * `node` 为 `null`（没有打开的接口）时回空链；草稿带 `parentId`，照常上溯。
  */
 export function ancestorDefaults(
   source: {
@@ -106,25 +106,36 @@ export function ancestorDefaults(
 }
 
 /**
+ * Header 键的比较形式：只折 ASCII 的 `A`–`Z`，其余字符原样保留，与 Rust 的
+ * `key.to_ascii_lowercase()` 同一条。`String.prototype.toLowerCase` 会折非 ASCII 字母
+ * （`Ü` → `ü`），两侧会对同一棵树得出不同的键，所以不用它。
+ */
+function asciiFold(key: string): string {
+  return key.replace(/[A-Z]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) + 32));
+}
+
+/**
  * 线上生效的 Header 列表。
  *
  * 1. 从外到内遍历，跳过 `enabled` 为假与 `key` 为空的行；
  * 2. 某行所属的链下标之后、到链尾（含请求者）之间只要有任一节点把它的 `id` 列在
  *    `disabledHeaders` 里，这行整条不参与；
- * 3. 键按小写比较，重复时**删掉先前那条、保留靠内这条**并把保留者放在靠内的位置（内层压过
- *    外层）。
+ * 3. 键按 ASCII 大小写不敏感比较（只折 A–Z；`Ü`/`ü`、全角字母这类非 ASCII 字母不折叠，
+ *    与 Rust 的 `to_ascii_lowercase` 同一条）：先收本节点所有合格行的键集合，把 `out` 里这些
+ *    键的条目全部删掉，再把本节点合格行按原序全部写入。跨层同名由靠内节点整组压过靠外节点，
+ *    同一层内重名逐条保留、保持行序。
  */
 export function effectiveHeaders(chain: readonly DefaultsNode[]): KeyValue[] {
-  const out: KeyValue[] = [];
+  let out: KeyValue[] = [];
   chain.forEach((node, owner) => {
-    for (const line of node.headers) {
-      if (!line.enabled || !line.key) continue;
-      if (chain.slice(owner + 1).some((later) => later.disabledHeaders.includes(line.id))) continue;
-      const key = line.key.toLowerCase();
-      const at = out.findIndex((it) => it.key.toLowerCase() === key);
-      if (at >= 0) out.splice(at, 1);
-      out.push(line);
-    }
+    const kept = node.headers.filter(
+      (line) =>
+        line.enabled &&
+        line.key &&
+        !chain.slice(owner + 1).some((later) => later.disabledHeaders.includes(line.id)),
+    );
+    const keys = new Set(kept.map((line) => asciiFold(line.key)));
+    out = [...out.filter((it) => !keys.has(asciiFold(it.key))), ...kept];
   });
   return out;
 }
@@ -202,4 +213,33 @@ export function inheritedAuthRow(chain: readonly DefaultsNode[]): InheritedAuthR
     toggleable: !overridden && (culprit === undefined || culprit === self),
     overridden,
   };
+}
+
+/** 某一层自己的两项继承开关，接口与批量运行的 `selfDefaults` 输入也是这一对。 */
+export type NodeInheritDefaults = Pick<NodeDefaults, 'disabledHeaders' | 'authInheritDisabled'>;
+
+/**
+ * 某一层自己那两项继承开关：停用了哪些上级 Header、是否不应用上级鉴权。
+ *
+ * `nodeDefaults` 只装配过任何一项的节点，故没有记录的节点回「一项都没停用」。`nodeId` 为
+ * `null` 同理（草稿还没落进树）。
+ */
+export function nodeDefaultsOf(
+  defaults: Readonly<Record<string, NodeDefaults>>,
+  nodeId: string | null,
+): NodeInheritDefaults {
+  const own = nodeId ? defaults[nodeId] : undefined;
+  return {
+    disabledHeaders: own?.disabledHeaders ?? [],
+    authInheritDisabled: own?.authInheritDisabled ?? false,
+  };
+}
+
+/**
+ * 继承行勾选框的写回：`enabled` 为真时把这一条从停用列表里去掉，为假时追加。已经停用的条目
+ * 再停一次时原样返回，不产生一次空写。
+ */
+export function toggleDisabled(current: string[], headerId: string, enabled: boolean): string[] {
+  if (enabled) return current.filter((id) => id !== headerId);
+  return current.includes(headerId) ? current : [...current, headerId];
 }

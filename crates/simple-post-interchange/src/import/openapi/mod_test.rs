@@ -80,7 +80,7 @@ fn each_tag_becomes_one_group_and_the_untagged_ones_share_another() {
     };
     assert_eq!(ep_of("/users", HttpMethod::Get).name, "GET /users");
     let post = ep_of("/users", HttpMethod::Post);
-    assert_eq!(post.name, "建用户", "summary 优先于兜底名");
+    assert_eq!(post.name, "建用户", "summary 优先于回退名");
     // tags 全都留在端点上——归组只认第一个，其余的在这里仍然看得见。
     assert_eq!(post.tags, vec!["用户".to_string(), "写".to_string()]);
     assert!(

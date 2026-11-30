@@ -516,6 +516,14 @@
   .alert-warning-inline {
     @apply shrink-0 border-b bg-warning/5 px-2.5 py-1.5 text-xs text-warning-foreground;
   }
+
+  /* 设置页里「一整块可填内容」的容器：卡片底色比画布低一档，靠一圈淡边与内阴影分出层次。
+     原先这段在 `SettingsCategory` 与两个 section 里各抄一份（连 `rgba(255,255,255,0.02)`
+     的内亮线一起），改一处忘两处就会看见两种深浅。旧内亮线在白底上是不可见的白光，
+     故不保留 —— 分层由底色与边框表达。 */
+  .panel-inset {
+    @apply rounded-lg border border-border/70 bg-card/40;
+  }
 }
 
 @layer components {

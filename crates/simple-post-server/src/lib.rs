@@ -98,6 +98,17 @@ pub fn run_mcp(
 ) {
     init_tracing();
 
+    // 这个 daemon 只有 HTTP 一面：真正的 stdio 桥是独立的 `simple-post-mcp` 二进制。
+    // 开关不能删 —— 两个 supervisor 每次 spawn 都显式传 `--transport=http`；但静默接受
+    // `stdio` 会让人以为 stdin 上有个服务，故非 `http` 直接拒绝。
+    if transport != "http" {
+        eprintln!(
+            "[mcp] unsupported --transport={transport}: this daemon serves HTTP only; \
+             use the standalone `simple-post-mcp` binary for stdio"
+        );
+        std::process::exit(2);
+    }
+
     // 手工跑的 daemon 也可能被指向矛盾的配置（`--bind=0.0.0.0` 却不带
     // `--allow-remote`）。在此失败远好过起一个监听在网络上、却被 Host 守卫一律回
     // 403 的 daemon。
@@ -136,11 +147,6 @@ pub fn run_mcp(
                 std::process::exit(1);
             }
         };
-
-        // 同时支持 `--transport=stdio` 与默认的 `--transport=http`，但一律走同一个 axum
-        // router，这样只维护一套 handler。（推荐的 stdio 路径是 proxy 二进制；这个回落分支
-        // 主要是为了让该 CLI 参数存在。）
-        let _ = transport; // 为向前兼容而接受，目前尚未分支处理。
 
         // 这里直接 bind + spawn 而不走 `mcp::serve_http`：后者的签名早于监听配置，
         // 没法把挂载路径 / 白名单传进 `daemon_http::serve`。下面的 block 是同样的

@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
 use super::send::ScriptOverride;
 use super::types::{ScriptSource, ScriptUnit};
@@ -39,13 +39,15 @@ pub fn collect_chain(
         if !seen.insert(id.clone()) {
             break;
         }
+        // 只有「这一行不存在」算到头；读失败（库损坏、锁冲突）必须中止本段脚本链并报错，
+        // 否则链会被悄悄截短，祖先脚本静默不跑。
         let row: Option<(String, Option<String>, String, String)> = conn
             .query_row(
                 "SELECT id, parent_id, type, name FROM nodes WHERE id = ?1",
                 params![id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
-            .ok();
+            .optional()?;
         let Some((node_id, parent_id, kind, name)) = row else {
             break;
         };

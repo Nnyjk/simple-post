@@ -8,9 +8,10 @@ import type { BuildInput, BuiltFetch } from './types';
  * header 只留最后一个值——该入口的既有局限，也是保留 tuple 形态的 `sendPreparedRequest` 走后台
  * 传输的原因。
  *
- * **body 只有文本形态**：`multipart` 与 `binary` 交给 `fetch` 的是一份描述（分片数组 / 文件
- * 引用），文件字节由服务端执行层按 `path` 现读。浏览器形态读不到本机路径，这条通道留给桌面
- * 与 `serve-web` 的后端执行，故 `fetch` 适配器只用于没有文件的请求。
+ * **产物可以直接交给执行层，不能直接递给 `fetch`。** `multipart` 与 `binary` 的 body 是给
+ * 执行层的描述（分片数组 / 文件引用），字节由执行层按 `path` 现读，或由浏览器上传帧提供；
+ * `sendRequest` 正是把这份描述连同 `bodyMode` 交给后端。直接 `fetch(url, init)` 只对无文件的请求成立：那份描述不是
+ * 它认得的载荷。
  */
 export function buildFetchInit(input: BuildInput): BuiltFetch {
   const prepared = prepareRequest(fromBuildInput(input));

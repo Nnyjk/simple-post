@@ -191,16 +191,19 @@ pub(crate) fn truncate_body(body: String, max_bytes: u64) -> (String, bool) {
 
 /// 把字节裁到至多 `max_bytes` 字节。
 ///
-/// 与 [`truncate_body`] 的差别有两条，都是二进制形态逼出来的：
+/// 与 [`truncate_body`] 的差别有三条，都是二进制形态逼出来的：
 ///
 /// * 切点落在**字节**上，不落字符边界——原始字节里没有字符边界这回事。
 /// * 不追加截断标记——标记是文本，插进字节流里会污染它。是否被裁过由
 ///   [`ResponsePayload::truncated`] 单独报出。
-fn truncate_bytes(bytes: &[u8], max_bytes: u64) -> (Vec<u8>, bool) {
+/// * **就地裁**：收的是缓冲区本身，未超上限时原样交还，一次复制都不发生；超上限才
+///   [`Vec::truncate`] 丢掉尾巴。
+fn truncate_bytes(mut bytes: Vec<u8>, max_bytes: u64) -> (Vec<u8>, bool) {
     if max_bytes == 0 || bytes.len() as u64 <= max_bytes {
-        return (bytes.to_vec(), false);
+        return (bytes, false);
     }
-    (bytes[..max_bytes as usize].to_vec(), true)
+    bytes.truncate(max_bytes as usize);
+    (bytes, true)
 }
 
 /// 响应体的两种形态。
@@ -221,8 +224,9 @@ pub(crate) struct ResponsePayload {
 
 /// 把读回来的原始字节分成文本与二进制两种形态。
 ///
-/// 文本形态走 [`truncate_body`]：宽松解码后再按字符边界裁。**先裁字节再解码会给出另一个答案**
-/// ——落在裁点上的半个多字节字符在两种顺序下解出不同的东西。二进制形态按字节裁。
+/// **先定形态，再按形态花力气**：文本形态走 [`truncate_body`]，宽松解码后再按字符边界裁
+/// ——**先裁字节再解码会给出另一个答案**，落在裁点上的半个多字节字符在两种顺序下解出不同的
+/// 东西。二进制形态把缓冲区原样交给 [`truncate_bytes`] 就地裁，不做给谁看的字符串解码。
 ///
 /// **形态的判据是「内容是不是文本」，不是「读到的这段字节是不是合法 UTF-8」**：读到的字节是按
 /// 上限裁过的，裁点落在某个多字节字符中间时，一个纯文本响应读回来也是非法 UTF-8。
@@ -231,25 +235,23 @@ pub(crate) fn split_response_payload(
     max_bytes: u64,
     content_type: &str,
 ) -> ResponsePayload {
-    let is_text = is_textual_content_type(content_type) || std::str::from_utf8(&raw).is_ok();
-    let (text, text_truncated) =
-        truncate_body(String::from_utf8_lossy(&raw).into_owned(), max_bytes);
-
-    if is_text {
+    if is_textual_content_type(content_type) || std::str::from_utf8(&raw).is_ok() {
+        let (text, truncated) =
+            truncate_body(String::from_utf8_lossy(&raw).into_owned(), max_bytes);
         return ResponsePayload {
             bytes: text.len() as u64,
             text,
             base64: None,
-            truncated: text_truncated,
+            truncated,
         };
     }
 
-    let (bytes, bytes_truncated) = truncate_bytes(&raw, max_bytes);
+    let (bytes, truncated) = truncate_bytes(raw, max_bytes);
     ResponsePayload {
         bytes: bytes.len() as u64,
         text: String::new(),
         base64: Some(base64::engine::general_purpose::STANDARD.encode(&bytes)),
-        truncated: bytes_truncated,
+        truncated,
     }
 }
 
@@ -323,9 +325,10 @@ pub(crate) async fn outbound_body(
             Ok(Some((assembled.body, Some(assembled.content_type))))
         }
         // `binary` 的文件由这次请求上传时没有服务端可读的路径：长度取调用方声明的
-        // `size`，字节从通道里来。
+        // `size`，字节从通道里来。带旧版内联 `base64` 的文件不是上传：它的字节在
+        // 文件描述里，由 `from_file` 解码。
         BodyMode::Binary => match (crate::body::parse_body_file(body), uploads) {
-            (Some(file), Some(rx)) if file.path.trim().is_empty() => {
+            (Some(file), Some(rx)) if file.path.trim().is_empty() && file.base64.is_none() => {
                 // 上传形态的字节数不经过 `body` 的文本长度，故同一条上限要在这里再查一次：
                 // 否则网页上传能发出超过 `MAX_REQUEST_BODY_BYTES` 的请求体。
                 check_body_size(usize::try_from(file.size).unwrap_or(usize::MAX))?;
@@ -849,8 +852,17 @@ pub(crate) fn base_client_builder(
     };
 
     // 先施加 HTTPS 设置（证书、跳过校验），再交给调用方加超时并 build。
-    crate::tls::apply_to_builder(reqwest::Client::builder().redirect(redirect), &input.tls)
-        .map_err(|e| e.to_string())
+    //
+    // `no_proxy()` 关掉系统代理：请求只有经过这里这一份出口，工具承诺面板上的
+    // 请求头就是线路上的请求头，而系统代理会改写报文（Windows 上实测注入
+    // `User-Agent: Go-http-client/1.1`），界面上又没有任何地方能关掉它。
+    // reqwest 的 `auto_sys_proxy` 默认打开，且 `hyper-util` 的 `client-proxy-system`
+    // 会被工作区里别的 reqwest 版本合并进来，不显式关就是「桌面走代理、容器不走」。
+    crate::tls::apply_to_builder(
+        reqwest::Client::builder().redirect(redirect).no_proxy(),
+        &input.tls,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// 经 `reqwest` 发出真实 HTTP 请求，绕开浏览器 CORS。纯异步 I/O；无共享状态。

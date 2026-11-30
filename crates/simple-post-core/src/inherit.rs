@@ -1,8 +1,8 @@
 //! Header 与鉴权的继承链：模块 → 集合 → 子集合 → 接口。
 //!
 //! `nodes` 表的四列存每一层的默认 Header / 鉴权与停用记录（[`crate::domain::NodeDefaults`]），
-//! 接口自己的 Header 与鉴权在 `endpoint_details`。合并规则**只有这一处实现**：渲染层
-//! `src/lib/inherit.ts` 与它逐条同规则，由 `fixtures/inheritance-parity.json` 对账。
+//! 接口自己的 Header 与鉴权在 `endpoint_details`。合并规则有两处实现：`core::inherit` 与
+//! `src/lib/inherit.ts`，由 `fixtures/inheritance-parity.json` 对账。
 
 use std::collections::HashSet;
 
@@ -90,22 +90,24 @@ pub fn chain(conn: &mut Connection, node_id: &str) -> Result<Vec<ChainNode>, App
 /// 1. 从外到内遍历，跳过 `enabled == false` 与 `key` 为空的行；
 /// 2. 某行的 owner（它所属的链下标）之后、到链尾（含请求者）之间只要有任一节点把它的 `id`
 ///    列在 `disabled_headers` 里，这行整条不参与；
-/// 3. 键按 `to_ascii_lowercase()` 比较，重复时**删掉先前那条、保留靠内这条**并把保留者放在
-///    靠内的位置（内层压过外层）。
+/// 3. 键按 `to_ascii_lowercase()` 比较：先收本节点所有合格行的键集合，把 `out` 里这些键的
+///    条目全部删掉，再把本节点合格行按原序全部写入。跨层同名由靠内节点整组压过靠外节点，
+///    同一层内重名逐条保留、保持行序。
 pub fn effective_headers(chain: &[ChainNode]) -> Vec<KeyValue> {
     let mut out: Vec<KeyValue> = Vec::new();
     for (owner, node) in chain.iter().enumerate() {
-        for line in &node.headers {
-            if !line.enabled || line.key.is_empty() {
-                continue;
-            }
-            if is_disabled_after(chain, owner, &line.id) {
-                continue;
-            }
-            let key = line.key.to_ascii_lowercase();
-            out.retain(|kept| kept.key.to_ascii_lowercase() != key);
-            out.push(line.clone());
-        }
+        let kept: Vec<&KeyValue> = node
+            .headers
+            .iter()
+            .filter(|line| line.enabled && !line.key.is_empty())
+            .filter(|line| !is_disabled_after(chain, owner, &line.id))
+            .collect();
+        let keys: HashSet<String> = kept
+            .iter()
+            .map(|line| line.key.to_ascii_lowercase())
+            .collect();
+        out.retain(|prev| !keys.contains(&prev.key.to_ascii_lowercase()));
+        out.extend(kept.into_iter().cloned());
     }
     out
 }

@@ -82,6 +82,15 @@ beforeEach(() => {
     activeProjectId: 'p1',
     nodes: [module1, collection1, endpoint1],
     endpointDetails: { e1: detail('e1') },
+    nodeDefaults: {
+      e1: {
+        nodeId: 'e1',
+        headers: [],
+        auth: { kind: 'none' },
+        disabledHeaders: ['h-upstream'],
+        authInheritDisabled: true,
+      },
+    },
     openTabs: [],
     activeTabId: null,
     activeEndpointId: null,
@@ -122,6 +131,11 @@ describe('duplicateEndpoint：id 与 name 两端一致', () => {
     );
     assert.equal(state.endpointDetails[newId].nodeId, newId);
     assert.equal(state.endpointDetails[newId].url, '/users');
+
+    // 副本沿用原件「停用了哪些上级条目」的两列，否则复制出来的接口会重新应用上级配置。
+    assert.equal(state.nodeDefaults[newId]?.nodeId, newId, '默认值要挂到副本 id 下');
+    assert.deepEqual(state.nodeDefaults[newId]?.disabledHeaders, ['h-upstream']);
+    assert.equal(state.nodeDefaults[newId]?.authInheritDisabled, true);
 
     // 这就是用户看到「（接口已删除）」的那一步：激活的 tab 必须能查到行。
     assert.equal(state.activeEndpointId, newId);
@@ -174,10 +188,12 @@ describe('duplicateEndpoint：id 与 name 两端一致', () => {
       '失败后不能留下幽灵行',
     );
     assert.equal(state.endpointDetails[newId], undefined, 'detail 也要一起撤掉');
+    assert.equal(state.nodeDefaults[newId], undefined, '继承配置也要一起撤掉');
     assert.ok(
       state.nodes.some((n) => n.id === 'e1'),
       '原接口还在',
     );
     assert.ok(state.endpointDetails['e1'], '原接口的 detail 还在');
+    assert.deepEqual(state.nodeDefaults['e1']?.disabledHeaders, ['h-upstream'], '原接口的配置还在');
   });
 });

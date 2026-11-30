@@ -182,6 +182,30 @@
       }
     },
     {
+      "name": "multipart：旧格式内联 base64 的分片是文件分片，不做模板替换",
+      "vars": { "t": "x" },
+      "body": {
+        "mode": "multipart",
+        "content": "[{\"name\":\"{{t}}\",\"value\":\"{{t}}\",\"contentType\":\"application/octet-stream\",\"base64\":\"AAEC\"}]"
+      },
+      "expected": {
+        "text": "[{\"name\":\"{{t}}\",\"value\":\"{{t}}\",\"enabled\":true,\"contentType\":\"application/octet-stream\",\"base64\":\"AAEC\"}]",
+        "missing": []
+      }
+    },
+    {
+      "name": "multipart：旧格式内联 base64 与文本分片混排",
+      "vars": { "t": "x" },
+      "body": {
+        "mode": "multipart",
+        "content": "[{\"name\":\"title\",\"value\":\"{{t}}\"},{\"name\":\"f\",\"filename\":\"a.bin\",\"base64\":\"AAEC\"}]"
+      },
+      "expected": {
+        "text": "[{\"name\":\"title\",\"value\":\"x\",\"enabled\":true},{\"name\":\"f\",\"value\":\"\",\"enabled\":true,\"filename\":\"a.bin\",\"base64\":\"AAEC\"}]",
+        "missing": []
+      }
+    },
+    {
       "name": "binary：文件描述原样带出去，字节由执行层按路径现读",
       "vars": {},
       "body": {
@@ -216,6 +240,19 @@
       },
       "expected": {
         "text": "{\"name\":\"a.bin\",\"size\":3,\"contentType\":\"application/octet-stream\",\"path\":\"C:\\\\tmp\\\\{{t}}.bin\"}",
+        "missing": []
+      },
+      "expectedContentType": "application/octet-stream"
+    },
+    {
+      "name": "binary：旧格式内联 base64 的文件描述原样带出去，键序与空白不变",
+      "vars": {},
+      "body": {
+        "mode": "binary",
+        "content": "{\"name\":\"a.bin\",\"size\":3,\"contentType\":\"application/octet-stream\",\"path\":\"\",\"base64\":\"AAEC\"}"
+      },
+      "expected": {
+        "text": "{\"name\":\"a.bin\",\"size\":3,\"contentType\":\"application/octet-stream\",\"path\":\"\",\"base64\":\"AAEC\"}",
         "missing": []
       },
       "expectedContentType": "application/octet-stream"

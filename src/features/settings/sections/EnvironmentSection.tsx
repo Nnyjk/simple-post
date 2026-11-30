@@ -191,7 +191,7 @@ export function EnvironmentSection({
           </EmptyHint>
         ) : (
           activeEnv && (
-            <div className="overflow-hidden rounded-lg border border-border/70 bg-card/40 shadow-[0_1px_0_0_rgba(255,255,255,0.02)_inset]">
+            <div className="panel-inset overflow-hidden">
               {/* 以 env id 为 key，切换标签即重置内容自身的临时状态 —— 上一个环境里编辑到
                   一半的输入框、自动重命名的闩，都不会串到这边来。 */}
               <EnvBody

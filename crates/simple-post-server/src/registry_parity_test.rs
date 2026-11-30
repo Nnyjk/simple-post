@@ -371,8 +371,9 @@ const DESKTOP_ONLY_COMMANDS: &[&str] = &["log_export_file", "open_external_url"]
 /// 所以它不影响任何差集 —— 这里钉的是「只有它一个住在 lib.rs」这件事。
 const LIB_LOCAL_HANDLERS: &[&str] = &["http_request"];
 
-/// 只在 REST 侧存在的路由：前四条是给外部客户端与 MCP 的同族面（`GET` 单条读取、
-/// 一次落一整份规格），在 OpenAPI 表里有条目；后两条是健康探针的两种写法，前端从不调用。
+/// 只在 REST 侧存在的路由：前半是给外部客户端与 MCP 的同族面（`GET` 单条读取、
+/// 一次落一整份规格），在 OpenAPI 表里有条目；中间是健康探针的两种写法，前端从不调用；
+/// 末尾三条的请求体是 `FormData` 或根本没有调用方。
 fn rest_only() -> BTreeSet<Route> {
     [
         // 外部客户端按 id 读一个项目 / 一个节点（前端只在树里拿整批，故不需要单条）。
@@ -380,6 +381,8 @@ fn rest_only() -> BTreeSet<Route> {
         ("GET", "/api/nodes/{}"),
         // 端点详情整行的单条读（前端读的是 `endpoint_details_list` 的整批）。
         ("GET", "/api/nodes/{}/endpoint-detail"),
+        // 一个节点的继承配置：渲染层 bootstrap 一次读整批，没有单条读的调用方。
+        ("GET", "/api/nodes/{}/defaults"),
         // MCP 工具 `spec_upsert` 的同族 REST 面：内部 UI 不走它。
         ("POST", "/api/spec/upsert"),
         // 健康探针：探测方是 supervisor / 运维，不是 SPA。

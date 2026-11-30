@@ -68,7 +68,7 @@ MCP 分支更短，但汇入同一点：`api_call_endpoint` / `api_run_request` 
 
 5. **URL 组装的顺序不可调换**（`prepare.ts` 注释逐条给出理由）：改写在最前（只作用端点自己的 path）→ join baseUrl → 替换 `{路径参数}`（值先解析 `{{var}}` 再编码，残留 `{{` 就按未填处理）→ 解析 `{{var}}` → 折叠重复斜杠（必须**在替换之后**）→ 追加 query（编码）→ 追加 query 位置的 apikey。
 
-6. **规则双写由 fixtures 钉住。** `prepareRequest` 与 `resolve_endpoint_with` 是同一套规则的两份实现，跨语言样本逐个对手：`resolve-parity.json`、`body-parity.json`、`multipart-parity.json`、`oauth2-parity.json`、`oauth2-config-parity.json`、`base-url-parity.json`、`path-params-parity.json`、`placement-parity.json`、`collection-order-parity.json`、`dynamic-parity.json`。改任何一侧而不同步另一侧 = 只坏一种形态，且测试会红在 parity 文件上。
+6. **规则双写由 fixtures 钉住。** `prepareRequest` 与 `resolve_endpoint_with` 是同一套规则的两份实现，跨语言样本逐个对手：`resolve-parity.json`、`body-parity.json`、`oauth2-parity.json`、`oauth2-config-parity.json`、`base-url-parity.json`、`path-params-parity.json`、`placement-parity.json`、`collection-order-parity.json`、`dynamic-parity.json`、`inheritance-parity.json`、`graphql-parity.json`。改任何一侧而不同步另一侧 = 只坏一种形态，且测试会红在 parity 文件上。
 
 7. **线上请求头 vs 历史快照。** `effective_request_headers`（`http_executor.rs`）在调用方的 header（名转小写、丢空名）之后补传输层必然存在的那几条：`accept: */*`、`accept-encoding: gzip,deflate,br`、`host`（默认端口不写）、`content-length`（按**字节数**，不是字符串长度）；调用方写过同名头就不补。它只进 `HttpResponse.request_headers`，**不**改写实际发出的请求。历史行 `StoredRequestSnapshot` 存的是**解析后**那一份（URL 已拼接替换、query 已追加），header 优先取 `request_headers`，请求没抵达时回落到界面上拼的那几条（`toRequestSnapshot` / `stored_request` 同一规则）。
 

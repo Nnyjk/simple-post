@@ -30,7 +30,7 @@ const DOWNLINK_CAPACITY: usize = 256;
 /// 接收端一消失就关掉 core 里的会话。
 ///
 /// 只靠 `sink` 发送失败是不够的：下行空闲时 `sink` 一次都不会被调用，浏览器关掉标签页
-/// 后服务端会话就永远留在注册表里（WS 没有读超时兜底）。`Sse` 流被 drop 时（axum 在
+/// 后服务端会话就永远留在注册表里——WS 连接没有读超时，`sink` 不会因此被唤醒。`Sse` 流被 drop 时（axum 在
 /// 连接断开时丢弃它），这个 guard 随 `unfold` 的 state 一起 drop，`Drop` 里发一条关闭
 /// 命令把会话收尾。
 struct CloseOnDrop {

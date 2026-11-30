@@ -281,6 +281,8 @@ export function MultipartPartsEditor({
         path: undefined,
         contentType: undefined,
         size: undefined,
+        // 旧版内联的字节一并清掉：留着它这一行仍是文件分片，切回文本就不成立。
+        base64: undefined,
       });
     }
     setErrors((prev) => {
@@ -313,6 +315,10 @@ export function MultipartPartsEditor({
         // 标成旧文件。
         filename: picked.name,
         size: picked.size,
+        // 线上那份 `Content-Type`：换文件就得跟着换，否则新字节仍顶着旧类型发出。
+        contentType: picked.contentType,
+        // 新选的文件用路径 / 声明的字节数取字节，旧版内联的那份不再需要。
+        base64: undefined,
       });
       setPendingFiles((prev) => prev.filter((t) => t !== token));
       setErrors((prev) => {
@@ -334,6 +340,7 @@ export function MultipartPartsEditor({
       contentType: undefined,
       filename: undefined,
       size: undefined,
+      base64: undefined,
     });
     setPendingFiles((prev) => prev.filter((t) => t !== token));
   };
@@ -611,7 +618,7 @@ export function BinaryBodyEditor({
       const description: BodyFile = {
         name: picked.name,
         size: picked.size ?? 0,
-        contentType: '',
+        contentType: picked.contentType,
         path: picked.path,
       };
       onChange(JSON.stringify(description));
@@ -634,7 +641,12 @@ export function BinaryBodyEditor({
               className="min-w-0 truncate font-mono text-micro text-muted-foreground"
               title={file.path}
             >
-              {file.path !== '' ? file.path : `浏览器上传 · ${formatBytes(file.size)}`}
+              {file.path !== ''
+                ? file.path
+                : file.base64 !== undefined
+                  ? // 旧版本把字节内联在这里：既没有路径，也没有随请求上传的帧。
+                    '旧格式内联的字节'
+                  : `浏览器上传 · ${formatBytes(file.size)}`}
             </span>
           </div>
           <Button variant="outline" size="sm" className="h-7" onClick={() => void pick()}>

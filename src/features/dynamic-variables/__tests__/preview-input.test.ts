@@ -119,7 +119,7 @@ describe('previewFingerprint', () => {
     assert.equal(
       previewFingerprint(pinned),
       previewFingerprint({ ...pinned, environmentId: 'env-10' }),
-      '点名环境由后端的回落规则兜底，前端复刻只会误标',
+      '点名环境由后端的回落规则决定，前端复刻只会误标',
     );
 
     // 内联请求根本用不到环境。

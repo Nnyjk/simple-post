@@ -25,6 +25,9 @@ impl WebClient {
         let inner = Client::builder()
             .pool_max_idle_per_host(4)
             .timeout(std::time::Duration::from_secs(60))
+            // 目标是自己那个守护进程的 loopback 监听口，系统代理（Windows 注册表 /
+            // `HTTP_PROXY`）会把这一跳接走，桥就再也连不上它自己起的服务。
+            .no_proxy()
             .build()
             .expect("reqwest::Client builder");
         Self {
@@ -48,15 +51,9 @@ impl WebClient {
             .send()
             .await?;
         let status = resp.status();
-        let body: Value = resp.json().await.unwrap_or(Value::Null);
-        if status.is_success() {
-            Ok(body)
-        } else {
-            Err(ClientError::Backend {
-                status: status.as_u16(),
-                body: body.to_string(),
-            })
-        }
+        let text = resp.text().await?;
+        let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        finish(status, body)
     }
 
     /// 存活探测 —— GET `/mcp/healthz`，返回解析后的 JSON。供
@@ -69,16 +66,28 @@ impl WebClient {
         }
         let resp = req.send().await?;
         let status = resp.status();
-        let body: Value = resp.json().await.unwrap_or(Value::Null);
-        if status.is_success() {
-            Ok(body)
-        } else {
-            Err(ClientError::Backend {
-                status: status.as_u16(),
-                body: body.to_string(),
-            })
-        }
+        let text = resp.text().await?;
+        let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        finish(status, body)
     }
+}
+
+/// 两个端点共同的收尾：2xx 原样返回 body，否则包成 `Backend`。
+///
+/// 正文一律先按文本读、解析不了就作为 `Value::String` 带着 —— 后端拒绝时回的多是
+/// HTML 错误页，`resp.json()` 会把那段文本吞掉，让错误里只剩 `"null"`。
+fn finish(status: StatusCode, body: Value) -> Result<Value, ClientError> {
+    if status.is_success() {
+        return Ok(body);
+    }
+    Err(ClientError::Backend {
+        status: status.as_u16(),
+        // 解析失败的那份已经被当作字符串留下，错误里要的是原文而不是再套一层引号。
+        body: match body {
+            Value::String(text) => text,
+            other => other.to_string(),
+        },
+    })
 }
 
 /// 把 `ClientError` 折成 stdio loop 写到 stdout 的 JSON-RPC `error` 块。
@@ -90,9 +99,4 @@ pub fn to_rpc_error(err: ClientError) -> (i64, String) {
         ClientError::Stdio(msg) => (-32603, format!("stdio: {msg}")),
         ClientError::BadFrame(msg) => (-32700, format!("parse error: {msg}")),
     }
-}
-
-/// 状态码分类，决定是交给 `to_rpc_error` 还是当瞬时失败让调用方重试。
-pub fn is_auth_status(status: StatusCode) -> bool {
-    matches!(status.as_u16(), 401 | 403)
 }
