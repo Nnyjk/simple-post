@@ -109,6 +109,7 @@ test('空输入与全是发版提交：正文不是空字符串', () => {
   assert.equal(notes.startsWith('## Simple Post v0.1.40\n\n'), true);
   // 有标题、有正文、有收尾换行 —— 空说明不是空字符串，否则正文看起来像构建失败。
   assert.equal(notes.trimEnd(), `## Simple Post v0.1.40\n\n${section}`);
+  assert.equal(notes.trimEnd(), `## Simple Post v0.1.40\n\n### 这一版的改动\n\n${section}`);
 });
 
 test('草案正文为空时写出的说明，再合一次不会被前置第二份', () => {
