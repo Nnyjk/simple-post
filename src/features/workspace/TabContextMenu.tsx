@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import {
   X,
   CheckCircle2,
+  Copy,
   XSquare,
   LayersMinus,
   ArrowLeftToLine,
@@ -16,6 +17,8 @@ export interface TabContextMenuProps {
   openTabs: OpenTab[];
   dirtyTabIds: Set<string>;
   onClose: () => void;
+  /** 复制接口标签底下的那一行，并激活副本。只对 `kind === 'endpoint'` 的标签可用。 */
+  onDuplicate: (id: string) => void;
   onCloseTab: (id: string) => void;
   onCloseOthers: () => void;
   onCloseLeft: () => void;
@@ -30,6 +33,7 @@ export function TabContextMenu({
   openTabs,
   dirtyTabIds,
   onClose,
+  onDuplicate,
   onCloseTab,
   onCloseOthers,
   onCloseLeft,
@@ -77,6 +81,9 @@ export function TabContextMenu({
 
   const savedCount = openTabs.filter((t) => !dirtyTabIds.has(t.id)).length;
   const targetDirty = dirtyTabIds.has(tabId);
+  // 只有已落盘的接口有可复制的那一行。草稿接口还没有 `nodes` 行（保存前只是渲染状态），
+  // 项目 / 模块 / 集合也没有「复制一份」的语义。
+  const canDuplicate = openTabs.find((t) => t.id === tabId)?.kind === 'endpoint';
 
   // 「左侧」与「右侧」以**被右键的那个标签**在标签条上的位置为准：左边是排在它前面的那些，
   // 右边是排在它后面的那些。
@@ -95,6 +102,16 @@ export function TabContextMenu({
         LAYER.contextMenu,
       )}
     >
+      {canDuplicate && (
+        <>
+          <MenuItem
+            icon={<Copy className="h-3.5 w-3.5" />}
+            label="复制"
+            onClick={() => onDuplicate(tabId)}
+          />
+          <div role="separator" className="my-1 h-px bg-border" />
+        </>
+      )}
       <MenuItem
         icon={<X className="h-3.5 w-3.5" />}
         label="关闭"
