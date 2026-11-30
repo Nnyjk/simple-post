@@ -40,6 +40,7 @@ function env(over: Partial<Environment> = {}): Environment {
 }
 
 const NO_DYNAMIC = new Set<string>();
+const NO_SELF_DEFAULTS = { disabledHeaders: [], authInheritDisabled: false };
 
 describe('buildEndpointRequestParts', () => {
   it('没有草稿时用已存的那份', () => {
@@ -49,6 +50,8 @@ describe('buildEndpointRequestParts', () => {
       endpointEnv: env(),
       moduleId: 'm1',
       enabledDynamicNames: NO_DYNAMIC,
+      defaultsChain: [],
+      selfDefaults: NO_SELF_DEFAULTS,
     });
     assert.equal(parts.method, 'POST');
     assert.equal(parts.urlPath, '/orders');
@@ -62,6 +65,8 @@ describe('buildEndpointRequestParts', () => {
       endpointEnv: env(),
       moduleId: 'm1',
       enabledDynamicNames: NO_DYNAMIC,
+      defaultsChain: [],
+      selfDefaults: NO_SELF_DEFAULTS,
     });
     assert.equal(parts.method, 'DELETE');
     assert.equal(parts.urlPath, '/draft');
@@ -74,6 +79,8 @@ describe('buildEndpointRequestParts', () => {
       endpointEnv: env({ moduleBaseUrls: { m1: { url: 'https://m1.test' } } }),
       moduleId: 'm1',
       enabledDynamicNames: NO_DYNAMIC,
+      defaultsChain: [],
+      selfDefaults: NO_SELF_DEFAULTS,
     });
     assert.equal(parts.baseUrl, 'https://example.test');
     assert.equal(parts.resolved.source, 'override');
@@ -87,6 +94,8 @@ describe('buildEndpointRequestParts', () => {
       endpointEnv: env({ moduleBaseUrls: { m1: { url: 'https://m1.test' } } }),
       moduleId: 'm1',
       enabledDynamicNames: NO_DYNAMIC,
+      defaultsChain: [],
+      selfDefaults: NO_SELF_DEFAULTS,
     });
     assert.equal(parts.baseUrl, 'https://m1.test');
     assert.equal(parts.resolved.source, 'module');
@@ -107,6 +116,8 @@ describe('buildEndpointRequestParts', () => {
       }),
       moduleId: 'm1',
       enabledDynamicNames: NO_DYNAMIC,
+      defaultsChain: [],
+      selfDefaults: NO_SELF_DEFAULTS,
     });
     assert.equal(parts.baseUrl, '127.0.0.1:8080');
     assert.deepEqual(parts.resolved.rewrites, [{ from: '/api/air', to: '/api/project-a/air' }]);
@@ -119,6 +130,8 @@ describe('buildEndpointRequestParts', () => {
       endpointEnv: env({ moduleBaseUrls: { m2: { url: 'https://m2.test' } } }),
       moduleId: 'm1',
       enabledDynamicNames: NO_DYNAMIC,
+      defaultsChain: [],
+      selfDefaults: NO_SELF_DEFAULTS,
     });
     assert.equal(parts.baseUrl, '');
     assert.equal(parts.resolved.source, 'none');
@@ -132,6 +145,8 @@ describe('buildEndpointRequestParts', () => {
       endpointEnv: env({ variables: { a: '1', b: '2' }, disabledVariables: ['b'] }),
       moduleId: 'm1',
       enabledDynamicNames: NO_DYNAMIC,
+      defaultsChain: [],
+      selfDefaults: NO_SELF_DEFAULTS,
     });
     assert.deepEqual(parts.scriptEnv?.variables, { a: '1' });
   });
@@ -143,6 +158,8 @@ describe('buildEndpointRequestParts', () => {
       endpointEnv: undefined,
       moduleId: null,
       enabledDynamicNames: NO_DYNAMIC,
+      defaultsChain: [],
+      selfDefaults: NO_SELF_DEFAULTS,
     });
     assert.equal(parts.scriptEnv, undefined);
   });
@@ -154,6 +171,8 @@ describe('buildEndpointRequestParts', () => {
       endpointEnv: env({ variables: { userId: '7' } }),
       moduleId: 'm1',
       enabledDynamicNames: new Set(['userId']),
+      defaultsChain: [],
+      selfDefaults: NO_SELF_DEFAULTS,
     });
     assert.deepEqual(parts.dynamicNames, ['userId']);
   });
@@ -165,8 +184,64 @@ describe('buildEndpointRequestParts', () => {
       endpointEnv: env(),
       moduleId: 'm1',
       enabledDynamicNames: new Set(['userId']),
+      defaultsChain: [],
+      selfDefaults: NO_SELF_DEFAULTS,
     });
     assert.deepEqual(parts.dynamicNames, []);
+  });
+});
+
+describe('继承来的 Header 与鉴权', () => {
+  const moduleNode = {
+    nodeId: 'm1',
+    name: '订单模块',
+    kind: 'module' as const,
+    headers: [{ id: 'h1', key: 'X-Tenant', value: 'acme', enabled: true }],
+    auth: { kind: 'bearer' as const, bearer: 'module-token' },
+    disabledHeaders: [],
+    authInheritDisabled: false,
+  };
+
+  it('wire 带上继承条目，effective 只有自己那份', () => {
+    const parts = buildEndpointRequestParts({
+      detail: detail({
+        headers: [{ id: 'h2', key: 'X-Own', value: 'own', enabled: true }],
+      }),
+      draft: undefined,
+      endpointEnv: env(),
+      moduleId: 'm1',
+      enabledDynamicNames: NO_DYNAMIC,
+      defaultsChain: [moduleNode],
+      selfDefaults: NO_SELF_DEFAULTS,
+    });
+    assert.deepEqual(
+      parts.wire.headers.map((h) => [h.key, h.value]),
+      [
+        ['X-Tenant', 'acme'],
+        ['X-Own', 'own'],
+      ],
+    );
+    assert.equal(parts.wire.auth.kind, 'bearer', '继承来的鉴权要进 wire');
+    assert.deepEqual(
+      parts.effective.headers.map((h) => h.key),
+      ['X-Own'],
+      'effective 只留自己那份：编辑器写它',
+    );
+    assert.equal(parts.effective.auth.kind, 'none', '自己没有鉴权');
+  });
+
+  it('自己停用一条继承来的 Header 后它不再上线', () => {
+    const parts = buildEndpointRequestParts({
+      detail: detail(),
+      draft: undefined,
+      endpointEnv: env(),
+      moduleId: 'm1',
+      enabledDynamicNames: NO_DYNAMIC,
+      defaultsChain: [moduleNode],
+      selfDefaults: { disabledHeaders: ['h1'], authInheritDisabled: true },
+    });
+    assert.deepEqual(parts.wire.headers, []);
+    assert.equal(parts.wire.auth.kind, 'none', '停用上级鉴权后 wire 里没有鉴权');
   });
 });
 
@@ -178,6 +253,8 @@ describe('prepareEndpointRequest', () => {
       endpointEnv: env({ variables: { userId: 'from-env' } }),
       moduleId: 'm1',
       enabledDynamicNames: new Set(['userId']),
+      defaultsChain: [],
+      selfDefaults: NO_SELF_DEFAULTS,
     });
     const request = prepareEndpointRequest(parts, { userId: 'from-dynamic' });
     assert.equal(request.url, '/users/from-dynamic', '动态变量压过同名环境变量');
@@ -190,6 +267,8 @@ describe('prepareEndpointRequest', () => {
       endpointEnv: env({ variables: { userId: 'from-env' } }),
       moduleId: 'm1',
       enabledDynamicNames: NO_DYNAMIC,
+      defaultsChain: [],
+      selfDefaults: NO_SELF_DEFAULTS,
     });
     const request = prepareEndpointRequest(parts, {});
     assert.equal(request.url, '/users/from-env');
@@ -209,6 +288,8 @@ describe('prepareEndpointRequest', () => {
       }),
       moduleId: 'm1',
       enabledDynamicNames: NO_DYNAMIC,
+      defaultsChain: [],
+      selfDefaults: NO_SELF_DEFAULTS,
     });
     const request = prepareEndpointRequest(parts, {});
     assert.equal(request.url, '127.0.0.1:8080/api/project-a/air/xxxxx');
@@ -230,6 +311,8 @@ describe('prepareEndpointRequest', () => {
       endpointEnv: env(),
       moduleId: 'm1',
       enabledDynamicNames: NO_DYNAMIC,
+      defaultsChain: [],
+      selfDefaults: NO_SELF_DEFAULTS,
     });
     assert.doesNotThrow(() => prepareEndpointRequest(parts, {}));
   });

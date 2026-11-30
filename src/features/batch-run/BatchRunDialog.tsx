@@ -40,6 +40,7 @@ export function BatchRunDialog({
   // 规则，派生列表一律在本地 `useMemo` 里算。
   const nodes = useAppStore((s) => s.nodes);
   const endpointDetails = useAppStore((s) => s.endpointDetails);
+  const nodeDefaults = useAppStore((s) => s.nodeDefaults);
   const environments = useAppStore((s) => s.environments);
   const requestSettings = useAppStore((s) => s.requestSettings);
   const activeEnvironmentId = useAppStore((s) => s.activeEnvironmentId);
@@ -93,6 +94,7 @@ export function BatchRunDialog({
     const ctx: BatchSendContext = {
       nodes,
       endpointDetails,
+      nodeDefaults,
       environments: freezeEnvironments(environments),
       activeEnvironmentId,
       activeProjectId,
@@ -133,6 +135,7 @@ export function BatchRunDialog({
     items,
     nodes,
     endpointDetails,
+    nodeDefaults,
     environments,
     activeEnvironmentId,
     activeProjectId,

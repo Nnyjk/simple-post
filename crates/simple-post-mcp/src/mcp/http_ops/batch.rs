@@ -272,8 +272,11 @@ async fn run_one(
     settings: &RequestSettings,
     settings_override: Option<&Value>,
 ) -> Result<ItemOutcome, RunError> {
+    // 继承来的 Header 与鉴权在解析之前并进 detail；批量与单条发送读的是同一份合并结果。
     let detail: EndpointDetail = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::endpoint_details::get(c, &node.id)
+        let mut detail = simple_post_core::db::endpoint_details::get(c, &node.id)?;
+        simple_post_core::inherit::apply(c, &mut detail)?;
+        Ok(detail)
     })
     .map_err(RunError::Prepare)?;
 

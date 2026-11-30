@@ -21,6 +21,7 @@ function makeBootstrapHarness() {
     projects: [],
     nodes: [],
     endpointDetails: {},
+    nodeDefaults: {},
     environments: [],
     loaded: false,
     nodesLoaded: false,
@@ -151,6 +152,7 @@ describe('bootstrap-slice 聚合加载契约', () => {
       // 树是一张扁平的表：module / collection / endpoint 三种行都由 `nodes_list` 一次返回。
       nodes_list: [moduleNode, collectionNode, endpointNode],
       endpoint_details_list: [endpointDetail],
+      node_defaults_list: [],
       environments_list: [environment],
     };
     // 给树那一层设闸，好让我们能在 bootstrap 中途观察 store。树那三条还在 pending 时
@@ -161,7 +163,12 @@ describe('bootstrap-slice 聚合加载契约', () => {
     });
     // 只有树那一组等闸。第 1 层读的那三条（项目清单与两条全局偏好）必须立刻返回，
     // 否则欢迎页会跟着树一起等。
-    const TREE_COMMANDS = new Set(['nodes_list', 'endpoint_details_list', 'environments_list']);
+    const TREE_COMMANDS = new Set([
+      'nodes_list',
+      'endpoint_details_list',
+      'node_defaults_list',
+      'environments_list',
+    ]);
     installIpcMock(async (cmd, args) => {
       calls.push({ cmd, args });
       if (TREE_COMMANDS.has(cmd)) await treeGate;
@@ -188,6 +195,7 @@ describe('bootstrap-slice 聚合加载契约', () => {
         'response_history_keep_get',
         'nodes_list',
         'endpoint_details_list',
+        'node_defaults_list',
         'environments_list',
       ],
       'layer 2 is dispatched, just never awaited by bootstrap',
@@ -208,6 +216,7 @@ describe('bootstrap-slice 聚合加载契约', () => {
     assert.deepEqual(calls.slice(3), [
       { cmd: 'nodes_list', args: {} },
       { cmd: 'endpoint_details_list', args: {} },
+      { cmd: 'node_defaults_list', args: {} },
       { cmd: 'environments_list', args: {} },
     ]);
     assert.deepEqual(bag.nodes, [moduleNode, collectionNode, endpointNode]);
@@ -234,7 +243,7 @@ describe('bootstrap-slice 聚合加载契约', () => {
 
     assert.deepEqual(
       calls,
-      ['nodes_list', 'endpoint_details_list', 'environments_list'],
+      ['nodes_list', 'endpoint_details_list', 'node_defaults_list', 'environments_list'],
       'a second call after the first is a no-op',
     );
   });

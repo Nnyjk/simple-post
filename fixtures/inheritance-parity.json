@@ -1,0 +1,258 @@
+{
+  "$comment": "Header / 鉴权继承链的共享样本。两侧实现：crates/simple-post-core/src/inherit.rs 的 effective_headers / effective_auth，与 src/lib/inherit.ts 的同名函数。样本只钉线上生效的两份结果；某一层界面上的勾选状态由参数判断，不在样本里。链的顺序是外 → 内（模块在前，请求者在最后）。",
+  "cases": [
+    {
+      "name": "外层单条 Header",
+      "chain": [
+        {
+          "nodeId": "m1",
+          "name": "模块",
+          "kind": "module",
+          "headers": [{ "id": "h1", "key": "X-Tenant", "value": "acme", "enabled": true }],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "c1",
+          "name": "集合",
+          "kind": "collection",
+          "headers": [],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "e1",
+          "name": "接口",
+          "kind": "endpoint",
+          "headers": [],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        }
+      ],
+      "expected": {
+        "headers": [["X-Tenant", "acme"]],
+        "auth": { "kind": "none" }
+      }
+    },
+    {
+      "name": "内层同名压外层（比较忽略大小写）",
+      "chain": [
+        {
+          "nodeId": "m1",
+          "name": "模块",
+          "kind": "module",
+          "headers": [{ "id": "h1", "key": "X-Tenant", "value": "acme", "enabled": true }],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "c1",
+          "name": "集合",
+          "kind": "collection",
+          "headers": [{ "id": "h2", "key": "x-tenant", "value": "beta", "enabled": true }],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "e1",
+          "name": "接口",
+          "kind": "endpoint",
+          "headers": [],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        }
+      ],
+      "expected": {
+        "headers": [["x-tenant", "beta"]],
+        "auth": { "kind": "none" }
+      }
+    },
+    {
+      "name": "中间集合停用后其后代都收不到",
+      "chain": [
+        {
+          "nodeId": "m1",
+          "name": "模块",
+          "kind": "module",
+          "headers": [{ "id": "h1", "key": "X-Tenant", "value": "acme", "enabled": true }],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "c1",
+          "name": "集合",
+          "kind": "collection",
+          "headers": [],
+          "auth": { "kind": "none" },
+          "disabledHeaders": ["h1"],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "e1",
+          "name": "接口",
+          "kind": "endpoint",
+          "headers": [],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        }
+      ],
+      "expected": {
+        "headers": [],
+        "auth": { "kind": "none" }
+      }
+    },
+    {
+      "name": "接口自己停用上级 Header",
+      "chain": [
+        {
+          "nodeId": "m1",
+          "name": "模块",
+          "kind": "module",
+          "headers": [{ "id": "h1", "key": "X-Tenant", "value": "acme", "enabled": true }],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "c1",
+          "name": "集合",
+          "kind": "collection",
+          "headers": [],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "e1",
+          "name": "接口",
+          "kind": "endpoint",
+          "headers": [],
+          "auth": { "kind": "none" },
+          "disabledHeaders": ["h1"],
+          "authInheritDisabled": false
+        }
+      ],
+      "expected": {
+        "headers": [],
+        "auth": { "kind": "none" }
+      }
+    },
+    {
+      "name": "鉴权取最近一层",
+      "chain": [
+        {
+          "nodeId": "m1",
+          "name": "模块",
+          "kind": "module",
+          "headers": [],
+          "auth": { "kind": "bearer", "bearer": "token-m" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "c1",
+          "name": "集合",
+          "kind": "collection",
+          "headers": [],
+          "auth": {
+            "kind": "basic",
+            "basic": { "username": "u", "password": "p" }
+          },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "e1",
+          "name": "接口",
+          "kind": "endpoint",
+          "headers": [],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        }
+      ],
+      "expected": {
+        "headers": [],
+        "auth": {
+          "kind": "basic",
+          "basic": { "username": "u", "password": "p" }
+        }
+      }
+    },
+    {
+      "name": "中间层停用继承鉴权后整条链无鉴权",
+      "chain": [
+        {
+          "nodeId": "m1",
+          "name": "模块",
+          "kind": "module",
+          "headers": [],
+          "auth": { "kind": "bearer", "bearer": "token-m" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "c1",
+          "name": "集合",
+          "kind": "collection",
+          "headers": [],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": true
+        },
+        {
+          "nodeId": "e1",
+          "name": "接口",
+          "kind": "endpoint",
+          "headers": [],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        }
+      ],
+      "expected": {
+        "headers": [],
+        "auth": { "kind": "none" }
+      }
+    },
+    {
+      "name": "停用的行与空键不参与",
+      "chain": [
+        {
+          "nodeId": "m1",
+          "name": "模块",
+          "kind": "module",
+          "headers": [
+            { "id": "h1", "key": "X-A", "value": "a", "enabled": true },
+            { "id": "h2", "key": "X-B", "value": "b", "enabled": false },
+            { "id": "h3", "key": "", "value": "ignored", "enabled": true }
+          ],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "e1",
+          "name": "接口",
+          "kind": "endpoint",
+          "headers": [],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        }
+      ],
+      "expected": {
+        "headers": [["X-A", "a"]],
+        "auth": { "kind": "none" }
+      }
+    }
+  ]
+}

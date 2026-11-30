@@ -9,6 +9,7 @@
 import { sendPreparedRequest } from '@/lib/http';
 import { validateRequest } from '@/lib/request-validation';
 import { moduleIdOfEndpoint } from '@/lib/tree-index';
+import { ancestorDefaults } from '@/lib/inherit';
 import {
   buildEndpointRequestParts,
   prepareEndpointRequest,
@@ -19,6 +20,7 @@ import type {
   ApiResponse,
   EndpointDetail,
   Environment,
+  NodeDefaults,
   ResourceNode,
   StoredRequestSnapshot,
 } from '@/types/domain';
@@ -30,6 +32,11 @@ export interface BatchSendContext {
   nodes: readonly ResourceNode[];
   /** 端点的请求配置，按节点 id 索引。 */
   endpointDetails: Record<string, EndpointDetail>;
+  /**
+   * 每一层的默认 Header / 鉴权，按节点 id 索引。继承来的条目在组装前并进请求 —— 与单次
+   * 发送读的是同一份 `nodeDefaults`。
+   */
+  nodeDefaults: Record<string, NodeDefaults>;
   /** 全部环境。**必须是批次开始时的快照**，见 {@link freezeEnvironments}。 */
   environments: readonly Environment[];
   /** 工作区当前激活的环境 id。端点不再自绑环境，故整批读这一个环境。 */
@@ -114,6 +121,10 @@ export async function sendBatchItem(
   const node = ctx.nodes.find((n) => n.id === item.endpointId);
   const moduleId = moduleIdOfEndpoint(ctx.nodes, item.endpointId, node);
 
+  const nodeDefaults = ctx.nodeDefaults[item.endpointId] ?? {
+    disabledHeaders: [],
+    authInheritDisabled: false,
+  };
   const parts = buildEndpointRequestParts({
     detail,
     // 批量运行跑的是**已存**的接口：未保存的草稿只存在于某个打开的标签页里，
@@ -122,6 +133,8 @@ export async function sendBatchItem(
     endpointEnv: env,
     moduleId,
     enabledDynamicNames: ctx.enabledDynamicNames,
+    defaultsChain: ancestorDefaults({ nodes: ctx.nodes, defaults: ctx.nodeDefaults }, node ?? null),
+    selfDefaults: nodeDefaults,
   });
 
   // body 解析不了就不发：照发只会换一个服务端解析错误，而这个错误本可以指出用户
@@ -170,7 +183,7 @@ export async function sendBatchItem(
 
   const { response, script, outbound } = await sendPreparedRequest({
     request,
-    auth: parts.effective.auth,
+    auth: parts.wire.auth,
     settings: ctx.settings,
     signal,
     // 端点 id：后端据此装配脚本链（祖先集合的两段 + 端点自己的两段）。

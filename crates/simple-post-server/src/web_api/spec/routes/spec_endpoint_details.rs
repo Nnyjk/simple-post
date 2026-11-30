@@ -41,6 +41,29 @@ pub(in crate::web_api::spec) fn routes() -> Vec<RouteSpec> {
             response: Some("NodeScripts"),
         },
         RouteSpec {
+            method: "GET",
+            path: "/api/node-defaults",
+            summary: "Every node's inherited Header / auth defaults, flat",
+            request: None,
+            response: Some("NodeDefaultsList"),
+        },
+        RouteSpec {
+            method: "GET",
+            path: "/api/nodes/{id}/defaults",
+            summary: "Get one node's default Headers / auth and the inherited entries it \
+                      switches off",
+            request: None,
+            response: Some("NodeDefaults"),
+        },
+        RouteSpec {
+            method: "PATCH",
+            path: "/api/nodes/{id}/defaults",
+            summary: "Partially update a module's or collection's default Headers / auth; \
+                      an endpoint may only switch inherited entries off",
+            request: Some("NodeDefaultsPatch"),
+            response: Some("NodeDefaults"),
+        },
+        RouteSpec {
             method: "POST",
             path: "/api/nodes/{id}/duplicate",
             summary: "Copy an endpoint (endpoints only); an optional newId names the copy",

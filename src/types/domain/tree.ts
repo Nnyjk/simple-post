@@ -120,3 +120,22 @@ export interface EndpointDetail {
 export interface EndpointResource extends ResourceNode {
   detail: EndpointDetail;
 }
+
+/**
+ * 一个节点上的继承配置，是 `simple_post_core::domain::NodeDefaults` 的 TS 镜像。
+ *
+ * 模块与集合的四项都在这里；接口只填后两项——它自己的 Header 与鉴权在 `EndpointDetail`
+ * 里。合并规则只有一处实现：`src/lib/inherit.ts`（与 `core::inherit` 逐条同规则，由
+ * `fixtures/inheritance-parity.json` 钉住）。
+ */
+export interface NodeDefaults {
+  nodeId: string;
+  /** 这一层自己的 Header。接口行的这一份恒为空——它的 Header 在 `EndpointDetail.headers`。 */
+  headers: KeyValue[];
+  /** 这一层自己的鉴权。接口行的这一份恒为 `none`。 */
+  auth: AuthConfig;
+  /** 这一层不应用的上级 Header id。 */
+  disabledHeaders: string[];
+  /** 这一层不应用继承来的鉴权。 */
+  authInheritDisabled: boolean;
+}

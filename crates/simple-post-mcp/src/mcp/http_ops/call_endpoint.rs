@@ -25,8 +25,11 @@ pub(super) async fn tool_api_call_endpoint(
         .map_err(|e| AppError::Validation(format!("api_call_endpoint args: {e}")))?;
     let endpoint_id = a.endpoint_id.clone();
 
+    // 继承来的 Header 与鉴权在解析之前并进 detail：发送路径与预览路径读的是同一份合并结果。
     let endpoint: EndpointDetail = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::endpoint_details::get(c, &endpoint_id)
+        let mut detail = simple_post_core::db::endpoint_details::get(c, &endpoint_id)?;
+        simple_post_core::inherit::apply(c, &mut detail)?;
+        Ok(detail)
     })?;
     let project_id = simple_post_core::db::with_conn(&state.pool, |c| {
         simple_post_core::db::nodes::root_id_of(c, &endpoint.node_id)

@@ -10,6 +10,8 @@ pub mod domain;
 pub mod dynamic;
 pub mod error;
 pub mod http_executor;
+/// Header 与鉴权的继承链（模块 → 集合 → 接口）。
+pub mod inherit;
 /// 本次运行期间的日志环形缓冲。tracing 层、panic hook 与前端上报都写它，「导出日志」
 /// 从这里读。
 pub mod logbuf;

@@ -20,6 +20,7 @@ import { Button } from '@/components/ui/button';
 import { Tooltip } from '@/components/ui/tooltip';
 import { ConfirmDialog } from '@/components/ui/confirm-dialog';
 import { AutoSaveInput, AutoSaveTextarea, InfoBlock, InfoField } from './EntityInfoFields';
+import { NodeDefaultsSection } from './NodeDefaultsSection';
 
 // 两个配置区块各自是独立 chunk。`EntitySettings` 本身就是 lazy（挂在任意实体标签上），
 // 但环境区块会牵进它的切换器、两张表和对话框管线。它们随面板一起挂载而非藏在一次点击
@@ -217,6 +218,8 @@ function ModuleWorkspace({ moduleId }: { moduleId: string }) {
           <ModuleBaseUrlSection moduleId={moduleId} />
         </Suspense>
       </EntitySection>
+
+      <NodeDefaultsSection nodeId={moduleId} />
     </div>
   );
 }
@@ -252,6 +255,8 @@ function CollectionWorkspace({ collectionId }: { collectionId: string }) {
           </InfoField>
         </InfoBlock>
       </EntitySection>
+
+      <NodeDefaultsSection nodeId={collectionId} />
     </div>
   );
 }

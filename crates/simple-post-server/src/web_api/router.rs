@@ -160,11 +160,18 @@ pub fn build_router(state: WebState, spa_dir: PathBuf) -> Router {
         // renderer bootstrap 的批量读。独立路径而非 `/api/nodes` 的过滤：这条路由
         // 回答的是「配置」，不是「结构」。
         .route("/api/endpoint-details", get(endpoint_details_list))
+        // 模块与集合的默认 Header / 鉴权，打平一次读回。与 `/api/endpoint-details` 同形。
+        .route("/api/node-defaults", get(node_defaults_list))
         // collection 上的两段脚本。端点的脚本在 endpoint-detail 里（同一行配置），
         // 这一对路由只管 collection——collection 住在自己的表里。
         .route(
             "/api/nodes/{id}/scripts",
             get(node_scripts_get).patch(node_scripts_patch),
+        )
+        // 这一层的默认 Header / 鉴权与它关掉的上级条目。接口只用后两项。
+        .route(
+            "/api/nodes/{id}/defaults",
+            get(node_defaults_get).patch(node_defaults_patch),
         )
         .route("/api/nodes/{id}/duplicate", post(node_duplicate))
         // ---- environments ----

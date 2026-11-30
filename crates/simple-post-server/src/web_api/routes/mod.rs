@@ -6,6 +6,7 @@ pub(crate) mod environments;
 pub(crate) mod interchange;
 pub(crate) mod logs;
 pub(crate) mod mcp;
+pub(crate) mod node_defaults;
 pub(crate) mod node_scripts;
 pub(crate) mod nodes;
 pub(crate) mod oauth2;
@@ -39,6 +40,7 @@ pub(crate) use mcp::{
     mcp_capability_get, mcp_capability_list_tools, mcp_capability_put, mcp_http_config_get,
     mcp_http_config_put, mcp_log_tail, mcp_restart, mcp_start, mcp_status, mcp_stop,
 };
+pub(crate) use node_defaults::{node_defaults_get, node_defaults_list, node_defaults_patch};
 pub(crate) use node_scripts::{node_scripts_get, node_scripts_patch};
 // `http_send` 从这里而非某个独立的 `endpoints` 模块再导出：它现在挂在节点之下，
 // 模块归属随地址走。

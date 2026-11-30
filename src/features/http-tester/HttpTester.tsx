@@ -13,6 +13,12 @@ import { useVarHint, type VarEntry } from './var-hint';
 import { pathPlaceholders } from '@/lib/path-params';
 import { applyRewrites } from '@/lib/url';
 import { buildEndpointRequestParts, prepareEndpointRequest } from './model/endpointParts';
+import {
+  ancestorDefaults,
+  inheritedAuthRow,
+  inheritedHeaderRows,
+  type DefaultsNode,
+} from '@/lib/inherit';
 import { buildVarEntries } from './model/varEntries';
 import { buildDynamicEntries, buildDynamicVars, enabledDynamicNameSet } from './model/dynamicVars';
 import { buildTabItems, type TesterTabId } from './tabs/tabItems';
@@ -39,6 +45,9 @@ export function HttpTester() {
   const isDraft = resource?.isDraft ?? false;
   // 供 Header 键补全：把用户自己用过的 header 名与内置常见列表一起作为 datalist 的候选。
   const allEndpointDetails = useAppStore((s) => s.endpointDetails);
+  const allNodes = useAppStore((s) => s.nodes);
+  const nodeDefaults = useAppStore((s) => s.nodeDefaults);
+  const updateNodeDefaults = useAppStore((s) => s.updateNodeDefaults);
   const updateNode = useAppStore((s) => s.updateNode);
   const updateEndpointDetail = useAppStore((s) => s.updateEndpointDetail);
   const setRequestPending = useAppStore((s) => s.setRequestPending);
@@ -107,6 +116,26 @@ export function HttpTester() {
   );
 
   /**
+   * 祖先链（外 → 内，不含自己）与自己的两项：继承来的 Header / 鉴权由它们与本接口自己那份
+   * 合成线上那一份。
+   *
+   * 草稿还没落进树，故它没有祖先可上溯，也还没有 `nodes` 行可写——`isDraft` 时前者回空链、
+   * 后者只影响勾选框可否点击。
+   */
+  const defaultsChain: DefaultsNode[] = useMemo(
+    () => ancestorDefaults({ nodes: allNodes, defaults: nodeDefaults }, endpoint),
+    [allNodes, nodeDefaults, endpoint],
+  );
+  const selfDefaults: { disabledHeaders: string[]; authInheritDisabled: boolean } = useMemo(
+    () =>
+      (endpoint ? nodeDefaults[endpoint.id] : undefined) ?? {
+        disabledHeaders: [],
+        authInheritDisabled: false,
+      },
+    [nodeDefaults, endpoint],
+  );
+
+  /**
    * 「这一次要发什么」的推导 —— 与批量运行共用同一份（`model/endpointParts.ts`）。
    * 改那条推导的规则时，两处同时生效。
    */
@@ -118,8 +147,57 @@ export function HttpTester() {
         endpointEnv,
         moduleId,
         enabledDynamicNames,
+        defaultsChain,
+        selfDefaults,
       }),
-    [detail, draft, endpointEnv, moduleId, enabledDynamicNames],
+    [detail, draft, endpointEnv, moduleId, enabledDynamicNames, defaultsChain, selfDefaults],
+  );
+
+  // 整条链 = 祖先 + 自己这一环（自己那份取自 effective，草稿优先）。Headers / Auth 页用它
+  // 分区列出继承来的行，勾选框写回 `nodeDefaults`。
+  const inheritedChain: DefaultsNode[] = useMemo(
+    () => [
+      ...defaultsChain,
+      {
+        nodeId: endpoint?.id ?? '',
+        name: endpoint?.name ?? '',
+        kind: 'endpoint',
+        headers: parts.effective.headers,
+        auth: parts.effective.auth,
+        disabledHeaders: selfDefaults.disabledHeaders,
+        authInheritDisabled: selfDefaults.authInheritDisabled,
+      },
+    ],
+    [defaultsChain, endpoint, parts.effective.headers, parts.effective.auth, selfDefaults],
+  );
+  const inheritedHeaders = useMemo(() => inheritedHeaderRows(inheritedChain), [inheritedChain]);
+  const inheritedAuth = useMemo(() => inheritedAuthRow(inheritedChain), [inheritedChain]);
+
+  /**
+   * 勾掉 / 勾回一条继承来的 Header。直接落库（与 `commitBaseUrl` 同一条路径），不进草稿：
+   * 它属于这个节点在树上的位置，不属于这次请求的编辑。
+   */
+  const toggleInheritedHeader = useCallback(
+    (headerId: string, enabled: boolean) => {
+      if (!endpoint || isDraft) return;
+      const current = selfDefaults.disabledHeaders;
+      const next = enabled
+        ? current.filter((id) => id !== headerId)
+        : current.includes(headerId)
+          ? current
+          : [...current, headerId];
+      void updateNodeDefaults(endpoint.id, { disabledHeaders: next });
+    },
+    [endpoint, isDraft, selfDefaults.disabledHeaders, updateNodeDefaults],
+  );
+
+  /** 勾掉 / 勾回继承来的鉴权。同上，直接落库。 */
+  const toggleInheritedAuth = useCallback(
+    (enabled: boolean) => {
+      if (!endpoint || isDraft) return;
+      void updateNodeDefaults(endpoint.id, { authInheritDisabled: !enabled });
+    },
+    [endpoint, isDraft, updateNodeDefaults],
   );
 
   // 实时的 URL —— 输入框此刻的内容：通常是 path，自定义模式下是完整地址。
@@ -389,7 +467,7 @@ export function HttpTester() {
   const graphqlSchema = useGraphQlSchema({
     endpointId: endpoint?.id ?? '',
     request: prepared,
-    auth: effective.auth,
+    auth: parts.wire.auth,
     settings: requestSettings,
   });
   const historyRows = useAppStore((s) => (endpoint ? s.responseHistory[endpoint.id] : undefined));
@@ -444,7 +522,7 @@ export function HttpTester() {
       settings: requestSettings,
       tlsOverride: effective.tls,
       endpointId: endpoint.id,
-      auth: effective.auth,
+      auth: parts.wire.auth,
     });
   };
 
@@ -488,7 +566,7 @@ export function HttpTester() {
     protocol,
     prepareWithDynamic: prepare,
     dynamicNames,
-    auth: effective.auth,
+    auth: parts.wire.auth,
     env: scriptEnv,
     preRequestScript: effective.preRequestScript,
     testScript: effective.testScript,
@@ -521,11 +599,12 @@ export function HttpTester() {
   }
 
   const enabledParams = effective.params.filter((p) => p.enabled && p.key).length;
-  const enabledHeaders = effective.headers.filter((h) => h.enabled && h.key).length;
+  // 徽标数的是这次请求真的会带上的那些：继承来且未被停用的，加上自己的。
+  const enabledHeaders = parts.wire.headers.length;
   // 只有 schema 的接口也算「body 页有东西」：那份定义同样要看得到。
   const hasBody =
     effective.body.mode !== 'none' && !!(effective.body.content || effective.body.schema);
-  const hasAuth = effective.auth.kind !== 'none';
+  const hasAuth = parts.wire.auth.kind !== 'none';
   const hasScript = Boolean(effective.preRequestScript || effective.testScript);
   // 端点带着自己那份 HTTPS 出站设置时，证书那一页挂一枚圆点徽标。
   const hasOwnTls = effective.tls !== null;
@@ -611,7 +690,7 @@ export function HttpTester() {
               onPathParamsMissing={handlePathParamGate}
               tls={requestSettings.tls}
               tlsOverride={effective.tls}
-              auth={effective.auth}
+              auth={parts.wire.auth}
             />
           ) : undefined,
         wsSurface:
@@ -623,6 +702,9 @@ export function HttpTester() {
               headerSuggestions={headerSuggestions}
               varEntries={varEntries}
               envName={endpointEnv?.name}
+              inheritedHeaders={inheritedHeaders}
+              onToggleInheritedHeader={toggleInheritedHeader}
+              inheritedDisabledHint={isDraft ? '保存接口后才能调整上级条目' : undefined}
             />
           ) : undefined,
         responseSurface: protocol === 'sse' ? <SseStreamPanel /> : undefined,
@@ -632,6 +714,13 @@ export function HttpTester() {
         validationError,
         pathParamError,
         onFormatResult: handleFormatResult,
+      }}
+      {...{
+        inheritedHeaders,
+        inheritedAuth,
+        onToggleInheritedHeader: toggleInheritedHeader,
+        onToggleInheritedAuth: toggleInheritedAuth,
+        inheritedDisabledHint: isDraft ? '保存接口后才能调整上级条目' : undefined,
       }}
       {...{
         varEntries,

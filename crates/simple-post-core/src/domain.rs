@@ -13,6 +13,7 @@
 
 // 按职责分文件；本文件只声明子模块并把公开接口重新导出，故 `domain::Project` 这类旧路径不变。
 mod auth;
+mod defaults;
 mod dynamic;
 mod http;
 mod oauth2;
@@ -27,6 +28,7 @@ pub use auth::{
     ApiKeyAuth, ApiKeyLocation, AuthConfig, AuthType, BasicAuth, BodyFile, BodyMode, FormField,
     KeyValue, MultipartPart, RequestBody,
 };
+pub use defaults::{NodeDefaults, NodeDefaultsPatch};
 pub use dynamic::{
     DynamicCacheEntry, DynamicError, DynamicErrorKind, DynamicResolution, DynamicValueSource,
     DynamicValueStatus, DynamicVariable, DynamicVariablePatch, ValueMode,

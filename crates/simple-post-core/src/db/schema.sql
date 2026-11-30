@@ -97,7 +97,17 @@ CREATE TABLE IF NOT EXISTS nodes (
   -- 模块与 collection 此前没有时间戳；放在这里不花代价，还让每条 CRUD 路径省掉一次
   -- 按类型分支。
   created_at  INTEGER NOT NULL,
-  updated_at  INTEGER NOT NULL
+  updated_at  INTEGER NOT NULL,
+  -- 这一层的默认 Header 与鉴权，以及它关掉的上级条目。继承链从这里读。
+  --
+  -- 前两列只对 module / collection 有意义：接口自己的那两份住在 `endpoint_details`
+  -- （`headers_json` / `auth_json`），接口行的这两列恒为默认值。
+  -- 后两列三种节点都用：`disabled_headers_json` 是它不应用的上级 Header id 列表，
+  -- `auth_inherit_disabled` 为 1 表示它不应用继承来的鉴权。
+  headers_json           TEXT NOT NULL DEFAULT '[]',
+  auth_json              TEXT NOT NULL DEFAULT '{"kind":"none"}',
+  disabled_headers_json  TEXT NOT NULL DEFAULT '[]',
+  auth_inherit_disabled  INTEGER NOT NULL DEFAULT 0
 );
 -- 树的两个读取：「这个项目的整棵树」与「这个节点的子节点，按序」。
 CREATE INDEX IF NOT EXISTS idx_nodes_root   ON nodes(root_id, sort_order);
@@ -485,6 +495,10 @@ END;
 -- 提升成单元素 `rewrites`，不删库。
 -- 旧行里的 `proxy` 值读不出来：serde 忽略不认识的键，而 `proxy` 表达的是「整段地址换成
 -- 网关地址」，它无法映射成路径前缀改写，故这一版不再支持代理地址。
+--
+-- `nodes` 的四列（这一层的默认 Header / 鉴权，以及它关掉的上级条目）同样是纯增量：
+-- 四项都带默认值，经 `db::ADDED_COLUMNS` 到达，旧行读回来是「没有任何默认值、也没停用任何
+-- 上级条目」，故仍是版本 5。
 --
 -- 既有库由 `ensure_current_schema` 换新（版本号对不上就删库重建），故没有迁移路径。
 PRAGMA user_version = 5;

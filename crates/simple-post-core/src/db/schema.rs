@@ -235,6 +235,35 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
         "graphql_json",
         "TEXT",
     ),
+    (
+        // 这一层的默认 Header。纯增量：旧行读回来是空列表。
+        //
+        // 只对 module / collection 有意义：接口自己的 Header 住在 `endpoint_details`，
+        // 故接口行的这一列恒为默认值。
+        "nodes",
+        "headers_json",
+        "TEXT NOT NULL DEFAULT '[]'",
+    ),
+    (
+        // 这一层的默认鉴权。纯增量：旧行读回来是 `{"kind":"none"}`（= 没有鉴权）。
+        //
+        // 只对 module / collection 有意义：接口自己的鉴权住在 `endpoint_details`。
+        "nodes",
+        "auth_json",
+        "TEXT NOT NULL DEFAULT '{\"kind\":\"none\"}'",
+    ),
+    (
+        // 这一层不应用的上级 Header id。纯增量：旧行读回来是空集合（= 一条都不停用）。
+        "nodes",
+        "disabled_headers_json",
+        "TEXT NOT NULL DEFAULT '[]'",
+    ),
+    (
+        // 这一层不应用继承来的鉴权。纯增量：旧行读回来是 0（= 照常继承）。
+        "nodes",
+        "auth_inherit_disabled",
+        "INTEGER NOT NULL DEFAULT 0",
+    ),
 ];
 
 /// 为 [`ADDED_COLUMNS`] 中缺列的表补上该列。

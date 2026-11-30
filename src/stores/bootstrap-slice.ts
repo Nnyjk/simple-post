@@ -8,7 +8,13 @@
  * 本切片除展开开关外只读。
  */
 import type { StateCreator } from 'zustand';
-import type { EndpointDetail, Environment, Project, ResourceNode } from '@/types/domain';
+import type {
+  EndpointDetail,
+  Environment,
+  NodeDefaults,
+  Project,
+  ResourceNode,
+} from '@/types/domain';
 import { COMMANDS, invokeCmd } from '@/lib/tauri-commands';
 import { pickCurrentEnvironment } from '@/lib/env-default';
 import { errorText } from '@/lib/error-text';
@@ -35,6 +41,13 @@ export interface BootstrapSliceState {
    * 用 `Record` 而非数组：HTTP tester 每次按键重渲染都要读"这个接口的 url"。
    */
   endpointDetails: Record<string, EndpointDetail>;
+  /**
+   * 每一层自己的 Header / 鉴权与它关掉的上级条目，按 node id 索引。
+   *
+   * 只有**配过任何一项**的节点在里面：每条节点都有一行四列默认值，全空的送回渲染层只是
+   * 噪声。缺一项即那一层什么都没配，按全空读。
+   */
+  nodeDefaults: Record<string, NodeDefaults>;
   environments: Environment[];
   /** bootstrap 成功完成后为 true。 */
   loaded: boolean;
@@ -200,6 +213,18 @@ async function loadEndpointDetails(): Promise<Record<string, EndpointDetail>> {
 }
 
 /**
+ * 一次调用取回所有配过继承项的节点。与 {@link loadEndpointDetails} 同样 fail soft 到
+ * `{}`：缺这张表只降级为「继承来的 Header 与鉴权一条都不显示」，可恢复且树照常渲染。
+ */
+async function loadNodeDefaults(): Promise<Record<string, NodeDefaults>> {
+  const rows = await invokeCmd<NodeDefaults[]>(COMMANDS.nodeDefaultsList).catch((e: unknown) => {
+    console.warn('[store] node defaults unavailable', e);
+    return [] as NodeDefaults[];
+  });
+  return Object.fromEntries(rows.map((d) => [d.nodeId, d]));
+}
+
+/**
  * 把旧节点的展开状态按 id 合进新取回的节点列表。`expanded` 只活在渲染器里（服务端不存它），
  * 故整份替换 `nodes` 会把用户打开的分支全收起。
  */
@@ -227,6 +252,7 @@ export const createBootstrapSlice: StateCreator<AppState, [], [], BootstrapSlice
     projects: [],
     nodes: [],
     endpointDetails: {},
+    nodeDefaults: {},
     environments: [],
     /** bootstrap 成功完成后为 true。 */
     loaded: false,
@@ -392,9 +418,10 @@ export const createBootstrapSlice: StateCreator<AppState, [], [], BootstrapSlice
 
         try {
           // 一次树读取覆盖全树；`endpointDetails` 是第二次调用，取树自身从不渲染的请求配置。
-          const [nodes, endpointDetails, environments] = await Promise.all([
+          const [nodes, endpointDetails, nodeDefaults, environments] = await Promise.all([
             invokeCmd<ResourceNode[]>(COMMANDS.nodesList),
             loadEndpointDetails(),
+            loadNodeDefaults(),
             invokeCmd<Environment[]>(COMMANDS.environmentsList),
           ]);
 
@@ -417,6 +444,7 @@ export const createBootstrapSlice: StateCreator<AppState, [], [], BootstrapSlice
               // 展开状态不在服务端，整份替换 `nodes` 会抹掉它。
               nodes: mergeExpanded(s.nodes, nodes),
               endpointDetails,
+              nodeDefaults,
               environments,
               nodesLoaded: true,
               // 树已经读回来了，先前那一趟的失败消息已经过期，故清掉 `nodesError`。

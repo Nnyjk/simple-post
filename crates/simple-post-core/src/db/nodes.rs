@@ -20,12 +20,14 @@
 //! 第一步。代价是跨项目边界的移动必须为整棵子树重新推导，而不只是调用方指名的那几行。
 //! [`move_many`] 做了这件事，`subtree_module_id_cascade_has_a_test` 是回归网。
 
+mod defaults;
 mod placement;
 mod read;
 mod tree;
 mod write;
 
 // 公开接口：定义在按职责分开的子模块里，这里重新导出，故 `nodes::create` 等旧路径不变。
+pub use defaults::{get_defaults, list_defaults_by_root, set_defaults};
 pub use read::{
     get, list_all, list_by_root, list_by_root_and_type, list_children, module_id_of,
     ordered_subtree_endpoints, root_id_of, search, search_paths, subtree_ids, type_of, SearchHit,

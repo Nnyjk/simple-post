@@ -66,6 +66,7 @@ Simple Post 是一个 Windows 10/11 上的桌面 API 调试工具。接口树、
 一个接口的协议写在端点属性里（`http` / `graphql` / `sse` / `websocket`）。四种协议共用同一条请求装配路径：
 
 - **共用**：URL、查询参数、请求头、鉴权、`{{变量}}` 替换与连接选项（超时、跟随重定向、最大响应体积、HTTPS 出站）都是同一套规则。GraphQL 与 SSE 走 HTTP 发送链路；SSE 与普通 HTTP 共用响应历史与请求快照。
+- **继承**：模块、集合与子集合可配置默认请求头与默认鉴权，沿树向下继承到接口；接口页以只读行展示继承项，可按条停用，接口自己的鉴权覆盖上级那份。
 - **GraphQL**：固定用 `POST`，请求体由 query、variables 与 operationName 组装，query 与 variables 都做 `{{变量}}` 替换。编辑器支持从服务端点拉 introspection 后按上下文补全（字段、参数、`... on`、变量类型）；查询历史来自本接口的响应历史，不额外存储。服务端关掉 introspection 时补全不可用，请求本身不受影响。导出 OpenAPI 时，这条端点的 requestBody media 带 `example`——按这条端点的 query、variables 与 operationName 组装的正文，`{{变量}}` 原样保留（导出的是模板本身，不是某一次替换后的结果）；HTTP 端点不带 `example`。
 - **SSE**：响应按 `text/event-stream` 逐事件展示，只替换「响应」页的内容，参数、请求头、鉴权页照常可用。「停止」会先请求服务端收尾（约定事件 `end`），拿到收尾事件后写历史。超时语义与 HTTP 一致，另外「块间空闲超时」也算超时。
 - **WebSocket**：独立连接面板，地址、请求头、子协议各自一格，状态从「连接中」到「已连接」再到「断开」，可配自动重连，收发帧按历史列出。它不发请求脚本；Bearer、Basic、API key 会换算进握手请求头，OAuth2 在握手前取 token。TLS 与 HTTP 是同一套设置，WSS 同样支持自定义 CA 与客户端证书。页签条与参数、请求头、正文、鉴权、TLS、路径参数页仍可编辑，只有「响应」页换成帧面板。MCP 只能发 HTTP 与 GraphQL，SSE/WebSocket 端点会被拒绝。

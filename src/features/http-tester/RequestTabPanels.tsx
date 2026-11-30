@@ -1,4 +1,6 @@
 import { KeyValueEditor, type KeySuggestion } from './KeyValueEditor';
+import { InheritedAuth, InheritedHeaders } from './InheritedDefaults';
+import type { InheritedAuthRow, InheritedHeaderRow } from '@/lib/inherit';
 import { PathParamsEditor } from './PathParamsEditor';
 import { BodyEditor } from './BodyEditor-lazy';
 import { AuthEditor } from './AuthEditor';
@@ -56,6 +58,11 @@ export function RequestTabPanels({
   onFormatResult,
   endpointId,
   uploadProgress,
+  inheritedHeaders,
+  inheritedAuth,
+  onToggleInheritedHeader,
+  onToggleInheritedAuth,
+  inheritedDisabledHint,
 }: {
   tab: TesterTabId;
   params: KeyValue[];
@@ -95,6 +102,14 @@ export function RequestTabPanels({
   endpointId: string;
   /** 当前标签这一次发送的传输进度。 */
   uploadProgress: TabUploadProgress | null;
+  /** 继承来的 Header 行（祖先链，不含自己），按来源分组展示在 Headers 页顶部。 */
+  inheritedHeaders: InheritedHeaderRow[];
+  /** 继承来的鉴权行；`null` = 没有可继承的鉴权，不渲染那一块。 */
+  inheritedAuth: InheritedAuthRow | null;
+  onToggleInheritedHeader: (headerId: string, enabled: boolean) => void;
+  onToggleInheritedAuth: (enabled: boolean) => void;
+  /** 非空时继承行的勾选框不可点，并显示这句话（草稿还没有节点行可写）。 */
+  inheritedDisabledHint?: string;
 }) {
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
@@ -117,17 +132,24 @@ export function RequestTabPanels({
         />
       )}
       {tab === 'headers' && (
-        <KeyValueEditor
-          items={headers}
-          onChange={(items) => patchDraft({ headers: items })}
-          keyPlaceholder="Header 名"
-          valuePlaceholder="值"
-          // 最近使用（项目范围收拢）与内置列表合并 —— 见
-          // common-headers.ts::buildHeaderSuggestions。
-          keySuggestions={headerSuggestions}
-          varEntries={varEntries}
-          envName={envName}
-        />
+        <>
+          <InheritedHeaders
+            rows={inheritedHeaders}
+            onToggle={onToggleInheritedHeader}
+            disabledHint={inheritedDisabledHint}
+          />
+          <KeyValueEditor
+            items={headers}
+            onChange={(items) => patchDraft({ headers: items })}
+            keyPlaceholder="Header 名"
+            valuePlaceholder="值"
+            // 最近使用（项目范围收拢）与内置列表合并 —— 见
+            // common-headers.ts::buildHeaderSuggestions。
+            keySuggestions={headerSuggestions}
+            varEntries={varEntries}
+            envName={envName}
+          />
+        </>
       )}
       {tab === 'graphql' && (
         <GraphQlPanel
@@ -153,13 +175,25 @@ export function RequestTabPanels({
         />
       )}
       {tab === 'auth' && (
-        <AuthEditor
-          value={auth}
-          onChange={(auth) => patchDraft({ auth })}
-          varEntries={varEntries}
-          envName={envName}
-          vars={vars}
-        />
+        <>
+          {inheritedAuth && (
+            <InheritedAuth
+              row={inheritedAuth}
+              varEntries={varEntries}
+              envName={envName}
+              vars={vars}
+              onToggle={onToggleInheritedAuth}
+              disabledHint={inheritedDisabledHint}
+            />
+          )}
+          <AuthEditor
+            value={auth}
+            onChange={(auth) => patchDraft({ auth })}
+            varEntries={varEntries}
+            envName={envName}
+            vars={vars}
+          />
+        </>
       )}
       {tab === 'docs' && <DocsEditor value={docs} onChange={(docs) => patchDraft({ docs })} />}
       {tab === 'response' && (

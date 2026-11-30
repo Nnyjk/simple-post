@@ -13,7 +13,7 @@
 //! 那条路。REST 路由与桌面命令是用户自己的会话，与 `nodes_create` 同一套规矩：写，但不查那一档。
 
 use simple_post_core::db::DbPool;
-use simple_post_core::domain::{EndpointDetail, Project, ResourceNode};
+use simple_post_core::domain::{EndpointDetail, NodeDefaults, Project, ResourceNode};
 use simple_post_core::error::AppError;
 
 use crate::dto::{CreateEndpointDetailOpts, CreateProjectOpts};
@@ -42,6 +42,24 @@ pub fn list_endpoint_details(pool: &DbPool) -> Result<Vec<EndpointDetail>, AppEr
     for root in roots {
         out.extend(crate::db::with_conn(pool, |c| {
             crate::db::endpoint_details::list_by_root(c, &root)
+        })?);
+    }
+    Ok(out)
+}
+
+/// 全部项目里配过 Header / 鉴权继承的节点，打平。
+///
+/// 与 [`list_endpoint_details`] 同一条纪律：每个项目一次查询而非 join，且只有**配过任何
+/// 一项**的节点在结果里（每条节点都有一行四列默认值，全空的送回渲染层只是噪声）。
+pub fn list_node_defaults(pool: &DbPool) -> Result<Vec<NodeDefaults>, AppError> {
+    let roots = crate::db::with_conn(pool, crate::db::projects::list)?
+        .into_iter()
+        .map(|p| p.id)
+        .collect::<Vec<String>>();
+    let mut out = Vec::new();
+    for root in roots {
+        out.extend(crate::db::with_conn(pool, |c| {
+            crate::db::nodes::list_defaults_by_root(c, &root)
         })?);
     }
     Ok(out)

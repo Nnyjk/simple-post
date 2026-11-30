@@ -4,6 +4,8 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
 import { KeyValueEditor, type KeySuggestion } from './KeyValueEditor';
+import { InheritedHeaders } from './InheritedDefaults';
+import type { InheritedHeaderRow } from '@/lib/inherit';
 import { type VarEntry } from './var-hint';
 import { useAppStore } from '@/stores/app-store';
 import { formatBytes } from '@/lib/utils';
@@ -31,6 +33,9 @@ export function WebSocketPanel({
   headerSuggestions,
   varEntries,
   envName,
+  inheritedHeaders,
+  onToggleInheritedHeader,
+  inheritedDisabledHint,
 }: {
   tabId: string;
   headers: KeyValue[];
@@ -40,6 +45,10 @@ export function WebSocketPanel({
   varEntries: VarEntry[];
   /** 当前环境名，显示在候选浮层的标题上。 */
   envName: string | undefined;
+  /** 继承来的 Header 行（祖先链，不含自己），展示在 Headers 编辑区上方。 */
+  inheritedHeaders: InheritedHeaderRow[];
+  onToggleInheritedHeader: (headerId: string, enabled: boolean) => void;
+  inheritedDisabledHint?: string;
 }) {
   const view = useAppStore((s) => s.lastStreams[tabId]?.ws ?? null);
   const [text, setText] = useState('');
@@ -140,6 +149,11 @@ export function WebSocketPanel({
             <ArrowLeftRight className="h-3.5 w-3.5" />
             Headers
           </div>
+          <InheritedHeaders
+            rows={inheritedHeaders}
+            onToggle={onToggleInheritedHeader}
+            disabledHint={inheritedDisabledHint}
+          />
           <KeyValueEditor
             items={headers}
             onChange={onHeadersChange}

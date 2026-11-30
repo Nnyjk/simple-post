@@ -151,8 +151,11 @@ async fn tool_api_resolve_endpoint(
         .map_err(|e| AppError::Validation(format!("api_resolve_endpoint args: {e}")))?;
     let endpoint_id = a.endpoint_id.clone();
 
+    // 继承来的 Header 与鉴权在解析之前并进 detail——预览出来的请求才是真正会发出去的那份。
     let endpoint: EndpointDetail = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::endpoint_details::get(c, &endpoint_id)
+        let mut detail = simple_post_core::db::endpoint_details::get(c, &endpoint_id)?;
+        simple_post_core::inherit::apply(c, &mut detail)?;
+        Ok(detail)
     })?;
     let project_id = endpoint_project_id(&state.pool, &endpoint.node_id);
     crate::mcp::check_permission(&state.pool, &project_id, "api_resolve_endpoint").await?;
@@ -206,8 +209,12 @@ async fn tool_api_validate_endpoint(
         .get("environment_id")
         .and_then(Value::as_str)
         .map(String::from);
+    // 继承来的 Header 与鉴权先并进 detail：`validate` 读的 `auth` 因此是生效后的那份，
+    // 「鉴权缺凭据」的报错才与真正发出去的一致。
     let endpoint: EndpointDetail = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::endpoint_details::get(c, &endpoint_id)
+        let mut detail = simple_post_core::db::endpoint_details::get(c, &endpoint_id)?;
+        simple_post_core::inherit::apply(c, &mut detail)?;
+        Ok(detail)
     })?;
     let project_id = endpoint_project_id(&state.pool, &endpoint.node_id);
     crate::mcp::check_permission(&state.pool, &project_id, "api_validate_endpoint").await?;

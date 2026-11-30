@@ -30,6 +30,11 @@ interface Props {
    * 那四个字段的 `{{var}}`。它与发送请求用的是同一份（`PreparedRequest.vars`）。
    */
   vars: Record<string, string>;
+  /**
+   * 只读展示：继承来的鉴权用它渲染。整份表单的控件都不可编辑，OAuth2 那边也不再有「获取
+   * Token」这个动作 —— 那一动会改的是一份别人拥有的配置。
+   */
+  readOnly?: boolean;
 }
 
 const TYPES: { id: AuthType; label: string }[] = [
@@ -56,149 +61,162 @@ const GRANT_OPTIONS: { value: OAuth2GrantType; label: string }[] = [
  * - 不接提示：API Key 的 Key 与 Add to、OAuth2 的 clientSecret / password / authCode，
  *   它们不参与替换。
  */
-export function AuthEditor({ value, onChange, varEntries, envName, vars }: Props) {
+export function AuthEditor({
+  value,
+  onChange,
+  varEntries,
+  envName,
+  vars,
+  readOnly = false,
+}: Props) {
   return (
-    <div className="px-4 py-3 space-y-3">
-      <div>
-        <label className="mb-1.5 block label-caps">类型</label>
-        <Tabs
-          items={TYPES.map((t) => ({ id: t.id, label: t.label }))}
-          value={value.kind}
-          onChange={(id) => onChange({ ...value, kind: id as AuthType })}
-        />
-      </div>
-
-      {value.kind === 'none' && <EmptyHint className="p-4 text-sm">此请求不需要鉴权</EmptyHint>}
-
-      {value.kind === 'bearer' && (
+    // 整块交给 `<fieldset disabled>`：AuthEditor 里的控件类型多（Tabs 按钮、Input、
+    // Select、VarHintInput、KeyValueEditor 的勾选框），逐个传 `disabled` 迟早漏一个，
+    // 而漏掉的那个会让一份只读的鉴权被改动并写回别人的节点。
+    <fieldset disabled={readOnly} className="m-0 min-w-0 border-0 p-0">
+      <div className="px-4 py-3 space-y-3">
         <div>
-          <label className="mb-1.5 block label-caps">Token</label>
-          <VarHintInput
-            value={value.bearer ?? ''}
-            onChange={(next) => onChange({ ...value, bearer: next })}
-            entries={varEntries}
-            envName={envName}
-            placeholder="eyJhbGciOi... 支持 {{var}}"
-            className="font-mono text-sm"
+          <label className="mb-1.5 block label-caps">类型</label>
+          <Tabs
+            items={TYPES.map((t) => ({ id: t.id, label: t.label }))}
+            value={value.kind}
+            onChange={(id) => onChange({ ...value, kind: id as AuthType })}
           />
-          <p className="mt-1.5 text-micro text-muted-foreground">
-            将以 <code className="rounded bg-muted px-1">Authorization: Bearer ...</code> 发送
-          </p>
         </div>
-      )}
 
-      {value.kind === 'basic' && (
-        <div className="grid grid-cols-2 gap-3">
+        {value.kind === 'none' && <EmptyHint className="p-4 text-sm">此请求不需要鉴权</EmptyHint>}
+
+        {value.kind === 'bearer' && (
           <div>
-            <label className="mb-1.5 block label-caps">Username</label>
+            <label className="mb-1.5 block label-caps">Token</label>
             <VarHintInput
-              value={value.basic?.username ?? ''}
-              onChange={(next) =>
-                onChange({
-                  ...value,
-                  basic: { username: next, password: value.basic?.password ?? '' },
-                })
-              }
+              value={value.bearer ?? ''}
+              onChange={(next) => onChange({ ...value, bearer: next })}
               entries={varEntries}
               envName={envName}
+              placeholder="eyJhbGciOi... 支持 {{var}}"
               className="font-mono text-sm"
             />
+            <p className="mt-1.5 text-micro text-muted-foreground">
+              将以 <code className="rounded bg-muted px-1">Authorization: Bearer ...</code> 发送
+            </p>
           </div>
-          <div>
-            <label className="mb-1.5 block label-caps">Password</label>
-            <VarHintInput
-              type="password"
-              value={value.basic?.password ?? ''}
-              onChange={(next) =>
-                onChange({
-                  ...value,
-                  basic: { username: value.basic?.username ?? '', password: next },
-                })
-              }
-              entries={varEntries}
-              envName={envName}
-              className="font-mono text-sm"
-            />
-          </div>
-        </div>
-      )}
+        )}
 
-      {value.kind === 'apikey' && (
-        <div className="space-y-3">
-          <div className="grid grid-cols-3 gap-3">
-            <div className="col-span-1">
-              <label className="mb-1.5 block label-caps">Add to</label>
-              <Select
-                value={value.apikey?.inLocation ?? 'header'}
-                onChange={(e) =>
+        {value.kind === 'basic' && (
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="mb-1.5 block label-caps">Username</label>
+              <VarHintInput
+                value={value.basic?.username ?? ''}
+                onChange={(next) =>
                   onChange({
                     ...value,
-                    apikey: {
-                      key: value.apikey?.key ?? '',
-                      value: value.apikey?.value ?? '',
-                      inLocation: e.target.value as 'header' | 'query',
-                    },
+                    basic: { username: next, password: value.basic?.password ?? '' },
                   })
                 }
-                options={[
-                  { value: 'header', label: 'Header' },
-                  { value: 'query', label: 'Query Params' },
-                ]}
+                entries={varEntries}
+                envName={envName}
+                className="font-mono text-sm"
               />
             </div>
-            <div className="col-span-2">
-              <label className="mb-1.5 block label-caps">Key</label>
-              <Input
-                value={value.apikey?.key ?? ''}
-                onChange={(e) =>
+            <div>
+              <label className="mb-1.5 block label-caps">Password</label>
+              <VarHintInput
+                type="password"
+                value={value.basic?.password ?? ''}
+                onChange={(next) =>
                   onChange({
                     ...value,
-                    apikey: {
-                      key: e.target.value,
-                      value: value.apikey?.value ?? '',
-                      inLocation: value.apikey?.inLocation ?? 'header',
-                    },
+                    basic: { username: value.basic?.username ?? '', password: next },
                   })
                 }
-                placeholder="X-API-Key"
+                entries={varEntries}
+                envName={envName}
                 className="font-mono text-sm"
               />
             </div>
           </div>
-          <div>
-            <label className="mb-1.5 block label-caps">Value</label>
-            <VarHintInput
-              value={value.apikey?.value ?? ''}
-              onChange={(next) =>
-                onChange({
-                  ...value,
-                  apikey: {
-                    key: value.apikey?.key ?? '',
-                    value: next,
-                    inLocation: value.apikey?.inLocation ?? 'header',
-                  },
-                })
-              }
-              entries={varEntries}
-              envName={envName}
-              placeholder="支持 {{var}}"
-              className="font-mono text-sm"
-            />
-          </div>
-        </div>
-      )}
+        )}
 
-      {value.kind === 'oauth2' && (
-        <OAuth2Fields
-          value={value}
-          cfg={value.oauth2 ?? DEFAULT_OAUTH2}
-          onChange={onChange}
-          varEntries={varEntries}
-          envName={envName}
-          vars={vars}
-        />
-      )}
-    </div>
+        {value.kind === 'apikey' && (
+          <div className="space-y-3">
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-1">
+                <label className="mb-1.5 block label-caps">Add to</label>
+                <Select
+                  value={value.apikey?.inLocation ?? 'header'}
+                  onChange={(e) =>
+                    onChange({
+                      ...value,
+                      apikey: {
+                        key: value.apikey?.key ?? '',
+                        value: value.apikey?.value ?? '',
+                        inLocation: e.target.value as 'header' | 'query',
+                      },
+                    })
+                  }
+                  options={[
+                    { value: 'header', label: 'Header' },
+                    { value: 'query', label: 'Query Params' },
+                  ]}
+                />
+              </div>
+              <div className="col-span-2">
+                <label className="mb-1.5 block label-caps">Key</label>
+                <Input
+                  value={value.apikey?.key ?? ''}
+                  onChange={(e) =>
+                    onChange({
+                      ...value,
+                      apikey: {
+                        key: e.target.value,
+                        value: value.apikey?.value ?? '',
+                        inLocation: value.apikey?.inLocation ?? 'header',
+                      },
+                    })
+                  }
+                  placeholder="X-API-Key"
+                  className="font-mono text-sm"
+                />
+              </div>
+            </div>
+            <div>
+              <label className="mb-1.5 block label-caps">Value</label>
+              <VarHintInput
+                value={value.apikey?.value ?? ''}
+                onChange={(next) =>
+                  onChange({
+                    ...value,
+                    apikey: {
+                      key: value.apikey?.key ?? '',
+                      value: next,
+                      inLocation: value.apikey?.inLocation ?? 'header',
+                    },
+                  })
+                }
+                entries={varEntries}
+                envName={envName}
+                placeholder="支持 {{var}}"
+                className="font-mono text-sm"
+              />
+            </div>
+          </div>
+        )}
+
+        {value.kind === 'oauth2' && (
+          <OAuth2Fields
+            value={value}
+            cfg={value.oauth2 ?? DEFAULT_OAUTH2}
+            onChange={onChange}
+            varEntries={varEntries}
+            envName={envName}
+            vars={vars}
+            readOnly={readOnly}
+          />
+        )}
+      </div>
+    </fieldset>
   );
 }
 
@@ -213,6 +231,7 @@ function OAuth2Fields({
   varEntries,
   envName,
   vars,
+  readOnly = false,
 }: {
   value: AuthConfig;
   cfg: OAuth2Auth;
@@ -223,6 +242,8 @@ function OAuth2Fields({
   envName?: string;
   /** 变量池：取 token 时送给后端，让它替换配置里那四个字段的 `{{var}}`。 */
   vars: Record<string, string>;
+  /** 只读展示：不再出现「获取 Token」这个动作。 */
+  readOnly?: boolean;
 }) {
   const [pending, setPending] = useState(false);
   const [token, setToken] = useState<OAuth2TokenResult | null>(null);
@@ -461,22 +482,25 @@ function OAuth2Fields({
             onChange={(extraParams) => patch({ extraParams })}
             keyPlaceholder="audience"
             valuePlaceholder="https://api.example.com"
+            readOnly={readOnly}
           />
         </div>
       </div>
 
       <div className="space-y-1.5">
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={acquire}
-          disabled={pending}
-          className="gap-1.5"
-        >
-          <KeyRound className="h-3.5 w-3.5" />
-          {pending ? '处理中…' : isImplicit ? '保存 Token' : '获取 Token'}
-        </Button>
-        {token && (
+        {!readOnly && (
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={acquire}
+            disabled={pending}
+            className="gap-1.5"
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            {pending ? '处理中…' : isImplicit ? '保存 Token' : '获取 Token'}
+          </Button>
+        )}
+        {!readOnly && token && (
           <p className="text-micro text-muted-foreground">
             {token.expiresAt === null
               ? '过期时间未知'
@@ -485,7 +509,7 @@ function OAuth2Fields({
             {token.refreshed ? '刚获取' : '命中缓存'}
           </p>
         )}
-        {error && <p className="text-micro text-destructive">{error}</p>}
+        {!readOnly && error && <p className="text-micro text-destructive">{error}</p>}
       </div>
     </div>
   );

@@ -14,6 +14,8 @@ export function buildRequestInput(
   baseUrl: string,
   rewrites: readonly RewriteRule[],
   effective: EffectiveRequest,
+  /** 线上真正要发出去的那份 Header 与鉴权：已并进继承来的条目。 */
+  wire: Pick<EffectiveRequest, 'headers' | 'auth'>,
   env: Environment | undefined,
   dynamicVars: Record<string, string>,
 ) {
@@ -26,9 +28,9 @@ export function buildRequestInput(
     rewrites,
     params: effective.params,
     pathParams: effective.pathParams,
-    headers: effective.headers,
+    headers: wire.headers,
     body: effective.body,
-    auth: effective.auth,
+    auth: wire.auth,
     env,
     dynamicVars,
   });
