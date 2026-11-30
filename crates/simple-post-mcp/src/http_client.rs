@@ -22,16 +22,19 @@ impl WebClient {
     /// `base_url` 写 `http://host:port`（尾斜杠内部会 trim）；
     /// `password` 来自 `--password` / `SIMPLE_POST_WEB_PASSWORD`。
     pub fn new(base_url: impl Into<String>, password: Option<String>) -> Self {
-        let inner = Client::builder()
+        let base_url = base_url.into();
+        let mut builder = Client::builder()
             .pool_max_idle_per_host(4)
-            .timeout(std::time::Duration::from_secs(60))
-            // 目标是自己那个守护进程的 loopback 监听口，系统代理（Windows 注册表 /
-            // `HTTP_PROXY`）会把这一跳接走，桥就再也连不上它自己起的服务。
-            .no_proxy()
-            .build()
-            .expect("reqwest::Client builder");
+            .timeout(std::time::Duration::from_secs(60));
+        // `base_url` 落在本机时才绕开代理：桥连的是自己那个守护进程的 loopback 监听口，
+        // 系统代理（Windows 注册表 / `HTTP_PROXY`）会把这一跳接走，桥就再也连不上它自己
+        // 起的服务。远端 `--url` 指向别的机器时保留环境里的代理 —— 那正是它出去要用的那一层。
+        if is_loopback_base(&base_url) {
+            builder = builder.no_proxy();
+        }
+        let inner = builder.build().expect("reqwest::Client builder");
         Self {
-            base_url: base_url.into(),
+            base_url,
             password,
             inner,
         }
@@ -103,6 +106,19 @@ fn finish(status: StatusCode, body: Value) -> Result<Value, ClientError> {
     })
 }
 
+/// `base_url` 是否指向本机？
+///
+/// host 判定复用 [`simple_post_core::domain::is_loopback_host`]，与守护进程的 Host 守卫
+/// 认同一组名字（`127.0.0.1` / `localhost` / `[::1]`）。解析不出来的按远端处理 —— 保留
+/// 代理，正是改动前的行为。
+fn is_loopback_base(base_url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(base_url) else {
+        return false;
+    };
+    url.host_str()
+        .is_some_and(simple_post_core::domain::is_loopback_host)
+}
+
 /// 把 `ClientError` 折成 stdio loop 写到 stdout 的 JSON-RPC `error` 块。
 /// 401/403 → -32001（鉴权）；其余 4xx/5xx → -32000；其他 → -32603。
 pub fn to_rpc_error(err: ClientError) -> (i64, String) {
@@ -113,3 +129,7 @@ pub fn to_rpc_error(err: ClientError) -> (i64, String) {
         ClientError::BadFrame(msg) => (-32700, format!("parse error: {msg}")),
     }
 }
+
+#[cfg(test)]
+#[path = "http_client_test.rs"]
+mod tests;

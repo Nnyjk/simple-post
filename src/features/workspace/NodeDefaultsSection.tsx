@@ -72,9 +72,11 @@ export function NodeDefaultsSection({ nodeId }: { nodeId: string }) {
     return commit;
   }, [nodeId, commit]);
 
-  // 外部值（切节点、bootstrap 重读）替换草稿；正在输入时不覆盖用户手里的字符。
+  // 外部值（切节点、bootstrap 重读）替换草稿；手上有没提交的草稿时不覆盖用户手里的字符。
+  // 只看编辑态会漏掉「删行把焦点一起删掉、浏览器不再派 blur」那条路：那时草稿已经当场
+  // 提交、`pending` 已清空，没有东西可丢，外部值该能刷进来。
   useEffect(() => {
-    if (editing.current) return;
+    if (editing.current && pending.current) return;
     const headers = storedHeaders ?? [];
     setDraft((current) => (sameKeyValues(current, headers) ? current : headers));
   }, [nodeId, storedHeaders]);
@@ -133,11 +135,9 @@ export function NodeDefaultsSection({ nodeId }: { nodeId: string }) {
               setDraft(headers);
               pending.current = { nodeId, headers };
               // 删行会把焦点一起删掉，浏览器不会再派 blur：这是一次离散动作（与上面两个
-              // 开关同类），当场提交并退出编辑态，否则这份草稿再也等不到刷新。
-              if (headers.length < draft.length) {
-                editing.current = false;
-                commit();
-              }
+              // 开关同类），当场提交。编辑态不在这里清 —— 焦点若还落在表内，用户可能正
+              // 接着改下一行；刷新是否放行由上面那条「有没有没提交的草稿」决定。
+              if (headers.length < draft.length) commit();
             }}
             keyPlaceholder="Header 名"
             valuePlaceholder="值（支持 {{var}}）"
