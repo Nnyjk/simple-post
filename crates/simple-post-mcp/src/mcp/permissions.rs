@@ -31,11 +31,15 @@ pub(crate) fn resolve_env(
     project_id: &str,
 ) -> Result<Option<simple_post_core::domain::Environment>, AppError> {
     if let Some(env_id) = env_id {
-        // 悬空的 env id（例如环境已被删）不至于让调用失败，只是这次请求不做变量替换。
-        let found = simple_post_core::db::with_conn(pool, |c| {
+        // 悬空的 env id（例如环境已被删）不至于让调用失败，只是这次请求不做变量替换；
+        // 只有 `NotFound` 才是「已删」，数据库故障必须照抛。
+        let env = match simple_post_core::db::with_conn(pool, |c| {
             simple_post_core::db::environments::get(c, env_id)
-        });
-        let env = found.ok();
+        }) {
+            Ok(env) => Some(env),
+            Err(AppError::NotFound(_)) => None,
+            Err(e) => return Err(e),
+        };
         // `project_id` 为空表示这次请求没有项目归属（如临时的 `api_run_request`），
         // 那时无从判断，故照旧返回那个环境。
         let belongs_to_another_project = env
@@ -50,8 +54,7 @@ pub(crate) fn resolve_env(
     if project_id.is_empty() {
         return Ok(None);
     }
-    Ok(simple_post_core::db::with_conn(pool, |c| {
+    simple_post_core::db::with_conn(pool, |c| {
         simple_post_core::db::environments::get_default(c, project_id)
     })
-    .unwrap_or(None))
 }

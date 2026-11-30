@@ -74,6 +74,45 @@
       }
     },
     {
+      "name": "非 ASCII 字母不折叠：Ü-Key 与 ü-key 是两个键",
+      "chain": [
+        {
+          "nodeId": "m1",
+          "name": "模块",
+          "kind": "module",
+          "headers": [{ "id": "h1", "key": "Ü-Key", "value": "1", "enabled": true }],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "c1",
+          "name": "集合",
+          "kind": "collection",
+          "headers": [{ "id": "h2", "key": "ü-key", "value": "2", "enabled": true }],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "e1",
+          "name": "接口",
+          "kind": "endpoint",
+          "headers": [],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        }
+      ],
+      "expected": {
+        "headers": [
+          ["Ü-Key", "1"],
+          ["ü-key", "2"]
+        ],
+        "auth": { "kind": "none" }
+      }
+    },
+    {
       "name": "中间集合停用后其后代都收不到",
       "chain": [
         {
@@ -251,6 +290,81 @@
       ],
       "expected": {
         "headers": [["X-A", "a"]],
+        "auth": { "kind": "none" }
+      }
+    },
+    {
+      "name": "内层同层重名两条都保留并压过外层（比较忽略大小写）",
+      "chain": [
+        {
+          "nodeId": "m1",
+          "name": "模块",
+          "kind": "module",
+          "headers": [{ "id": "h1", "key": "X-A", "value": "outer", "enabled": true }],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "c1",
+          "name": "集合",
+          "kind": "collection",
+          "headers": [],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "e1",
+          "name": "接口",
+          "kind": "endpoint",
+          "headers": [
+            { "id": "h2", "key": "X-A", "value": "first", "enabled": true },
+            { "id": "h3", "key": "x-a", "value": "second", "enabled": true }
+          ],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        }
+      ],
+      "expected": {
+        "headers": [
+          ["X-A", "first"],
+          ["x-a", "second"]
+        ],
+        "auth": { "kind": "none" }
+      }
+    },
+    {
+      "name": "同层重名无人覆盖时逐条保留且保持行序",
+      "chain": [
+        {
+          "nodeId": "m1",
+          "name": "模块",
+          "kind": "module",
+          "headers": [
+            { "id": "h1", "key": "X-B", "value": "one", "enabled": true },
+            { "id": "h2", "key": "X-B", "value": "two", "enabled": true }
+          ],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        },
+        {
+          "nodeId": "e1",
+          "name": "接口",
+          "kind": "endpoint",
+          "headers": [],
+          "auth": { "kind": "none" },
+          "disabledHeaders": [],
+          "authInheritDisabled": false
+        }
+      ],
+      "expected": {
+        "headers": [
+          ["X-B", "one"],
+          ["X-B", "two"]
+        ],
         "auth": { "kind": "none" }
       }
     }

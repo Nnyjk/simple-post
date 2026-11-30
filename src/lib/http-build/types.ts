@@ -124,7 +124,7 @@ export interface PreparedRequest {
    *
    * 语义随 {@link PreparedRequest.bodyMode} 变：`json` / `xml` / `raw` 是原文，`form` 是
    * urlencoded 正文，`multipart` 是分片数组的 JSON 文本，`binary` 是文件描述的 JSON 文本。
-   * 后两种的字节由执行层按 `path` 现读——渲染进程不装配、不编码文件。
+   * 后两种的字节由执行层按 `path` 现读，或由浏览器上传帧提供——渲染进程不装配、不编码文件。
    */
   body: string | null;
   /**

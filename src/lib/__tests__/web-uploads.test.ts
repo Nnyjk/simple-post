@@ -35,6 +35,25 @@ describe('uploadFiles', () => {
     assert.throws(() => uploadFiles('multipart', body), /gone\.bin/);
   });
 
+  it('旧格式内联 base64 的分片不占上传帧（字节由执行层解码）', () => {
+    const body = parts([
+      { name: 'legacy', value: '', enabled: true, filename: 'a.bin', base64: 'AAEC' },
+      { name: 't', value: 'v', enabled: true },
+    ]);
+    assert.deepEqual(uploadFiles('multipart', body), []);
+  });
+
+  it('binary 模式：内联 base64 的文件不上传（字节由执行层解码）', () => {
+    const described = JSON.stringify({
+      name: 'a.bin',
+      size: 3,
+      contentType: '',
+      path: '',
+      base64: 'AAEC',
+    });
+    assert.deepEqual(uploadFiles('binary', described), []);
+  });
+
   it('binary 模式：没有路径、字节数非零才上传', () => {
     const blob = file('blob.bin', 'DATA!');
     rememberUpload(blob);

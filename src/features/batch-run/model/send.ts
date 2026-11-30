@@ -9,7 +9,7 @@
 import { sendPreparedRequest } from '@/lib/http';
 import { validateRequest } from '@/lib/request-validation';
 import { moduleIdOfEndpoint } from '@/lib/tree-index';
-import { ancestorDefaults } from '@/lib/inherit';
+import { ancestorDefaults, nodeDefaultsOf } from '@/lib/inherit';
 import {
   buildEndpointRequestParts,
   prepareEndpointRequest,
@@ -121,10 +121,7 @@ export async function sendBatchItem(
   const node = ctx.nodes.find((n) => n.id === item.endpointId);
   const moduleId = moduleIdOfEndpoint(ctx.nodes, item.endpointId, node);
 
-  const nodeDefaults = ctx.nodeDefaults[item.endpointId] ?? {
-    disabledHeaders: [],
-    authInheritDisabled: false,
-  };
+  const selfDefaults = nodeDefaultsOf(ctx.nodeDefaults, item.endpointId);
   const parts = buildEndpointRequestParts({
     detail,
     // 批量运行跑的是**已存**的接口：未保存的草稿只存在于某个打开的标签页里，
@@ -134,7 +131,7 @@ export async function sendBatchItem(
     moduleId,
     enabledDynamicNames: ctx.enabledDynamicNames,
     defaultsChain: ancestorDefaults({ nodes: ctx.nodes, defaults: ctx.nodeDefaults }, node ?? null),
-    selfDefaults: nodeDefaults,
+    selfDefaults,
   });
 
   // body 解析不了就不发：照发只会换一个服务端解析错误，而这个错误本可以指出用户

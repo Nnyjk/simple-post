@@ -290,3 +290,41 @@ fn serde_json_rejects_a_lone_surrogate_escape() {
     );
     assert!(paired.is_ok(), "成对代理项应当解析得出来：{:?}", paired);
 }
+
+// -------------------------------------------------------------------------
+// 旧版本内联的 base64 字节
+// -------------------------------------------------------------------------
+
+#[test]
+fn a_legacy_base64_part_is_a_file_part_and_keeps_its_bytes() {
+    let content = r#"[{"name":"f","value":"","filename":"a.bin","base64":"AAEC"}]"#;
+    let out = resolve_body(&body(BodyMode::Multipart, content), &vars(&[("t", "x")]));
+    let text = out.text.expect("the parts come back");
+    let parts = parse_multipart_parts(&text);
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].base64.as_deref(), Some("AAEC"));
+    assert!(crate::multipart::is_file_part(&parts[0]));
+    assert!(
+        out.missing.is_empty(),
+        "an inline part is not templated: {:?}",
+        out.missing
+    );
+}
+
+#[test]
+fn a_legacy_base64_binary_description_is_passed_through_byte_for_byte() {
+    // 键序与空白都不是 `JSON.stringify` / serde 的产物：重新序列化会让两侧落出不同的 body。
+    let content =
+        r#"{ "path": "", "base64": "AAEC", "name": "a.bin", "size": 3, "contentType": "" }"#;
+    let out = resolve_body(&body(BodyMode::Binary, content), &vars(&[]));
+    assert_eq!(out.text.as_deref(), Some(content));
+}
+
+#[test]
+fn a_binary_description_with_inline_bytes_reads_back() {
+    let file =
+        parse_body_file(r#"{"name":"a.bin","size":3,"contentType":"","path":"","base64":"AAEC"}"#)
+            .expect("the file description");
+    assert_eq!(file.base64.as_deref(), Some("AAEC"));
+    assert_eq!(file.path, "");
+}

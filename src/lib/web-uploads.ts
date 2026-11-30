@@ -32,29 +32,27 @@ function fileFor(name: string, size: number): File {
 /**
  * 这个请求体里要随请求上传的文件，按请求体里出现的顺序。
  *
- * 有非空 `path` 的分片不算：那种字节由执行层按路径读盘（桌面形态，或路径在服务端机器上真
- * 能读到）。判据与 Rust `multipart::is_file_part` 同一条。
+ * **只有「没有路径、声明了字节数」的分片才是上传帧**：那种字节由浏览器随发送请求送上来。
+ * 有非空 `path` 的分片按路径读盘（桌面形态，或路径在服务端机器上真能读到）；带旧版内联
+ * `base64` 的分片由执行层解码，两者都不占上传帧。
  */
 export function uploadFiles(mode: BodyMode, body: string | null): File[] {
   const text = body ?? '';
   if (mode === 'multipart') {
-    return parseMultipartParts(text)
-      .filter((part) => part.enabled !== false && isFilePart(part) && (part.path ?? '') === '')
-      .map((part) => {
-        const size = part.size;
-        if (size === undefined) {
-          throw new Error(
-            `文件分片「${part.name}」没有声明字节数：服务端要靠它写 Content-Length，请重新选择文件`,
-          );
-        }
-        return fileFor(part.filename ?? '', size);
-      });
+    const files: File[] = [];
+    for (const part of parseMultipartParts(text)) {
+      if (part.enabled === false || !isFilePart(part)) continue;
+      // 读盘与内联字节都不占上传帧，只有「无路径 + 声明了字节数」才是浏览器上传。
+      if ((part.path ?? '') !== '' || part.size === undefined) continue;
+      files.push(fileFor(part.filename ?? '', part.size));
+    }
+    return files;
   }
   if (mode === 'binary') {
     const file = parseBodyFile(text);
     // 浏览器选中的零字节文件也是上传：`size === 0` 说明它没有内容，不是「没有文件」。
-    // 没有文件描述、或带路径（执行层读盘）时才不算。
-    if (!file || file.path !== '' || file.name === '') return [];
+    // 没有文件描述、带路径（执行层读盘）、或带旧版内联 base64（执行层解码）时才不算。
+    if (!file || file.path !== '' || file.name === '' || file.base64 !== undefined) return [];
     return [fileFor(file.name, file.size)];
   }
   return [];

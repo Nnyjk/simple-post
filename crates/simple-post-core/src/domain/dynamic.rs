@@ -10,8 +10,6 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::util::serialises_to_empty_object;
-
 /// 值的序列化形态。
 ///
 /// - `auto`：对象与数组给裸 JSON 片段，标量给纯文本。默认形态。
@@ -154,12 +152,6 @@ pub struct DynamicVariablePatch {
     pub created_at: Option<i64>,
     #[serde(default, skip_serializing)]
     pub updated_at: Option<i64>,
-}
-
-impl DynamicVariablePatch {
-    pub fn is_empty(&self) -> bool {
-        serialises_to_empty_object(self)
-    }
 }
 
 /// 缓存里的一行：一个（定义 × 环境）的当前值。

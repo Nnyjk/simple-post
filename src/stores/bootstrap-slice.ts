@@ -52,7 +52,7 @@ export interface BootstrapSliceState {
   /** bootstrap 成功完成后为 true。 */
   loaded: boolean;
   /**
-   * 第二层（树 + 接口配置 + 环境）是否已就绪。与 `loaded` 刻意分开：欢迎页只需 `projects`，
+   * 第二层（树 + 接口配置 + 节点默认值 + 环境）是否已就绪。与 `loaded` 刻意分开：欢迎页只需 `projects`，
    * 故 `loaded` 一为 true 就拆掉启动画面，不必等三个可能很大的列表。
    *
    * 消费方必须区分二者：`nodesLoaded === false` 窗口里的 `nodes: []` 是歧义的，
@@ -417,7 +417,7 @@ export const createBootstrapSlice: StateCreator<AppState, [], [], BootstrapSlice
         set({ nodesLoading: true, nodesError: null });
 
         try {
-          // 一次树读取覆盖全树；`endpointDetails` 是第二次调用，取树自身从不渲染的请求配置。
+          // `nodes` + `endpointDetails` + `nodeDefaults` + `environments` 四条调用并行加载工作区。
           const [nodes, endpointDetails, nodeDefaults, environments] = await Promise.all([
             invokeCmd<ResourceNode[]>(COMMANDS.nodesList),
             loadEndpointDetails(),

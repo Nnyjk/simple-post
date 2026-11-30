@@ -159,10 +159,6 @@ export const WEB_ROUTES: Partial<Record<TauriCommand, RouteSpec>> = {
     body: (a) => a.patch,
   },
   [COMMANDS.nodeDefaultsList]: { method: 'GET', path: () => '/api/node-defaults' },
-  [COMMANDS.nodeDefaultsGet]: {
-    method: 'GET',
-    path: (a) => `/api/nodes/${encodeURIComponent(String(a.nodeId))}/defaults`,
-  },
   [COMMANDS.nodeDefaultsUpdate]: {
     method: 'PATCH',
     path: (a) => `/api/nodes/${encodeURIComponent(String(a.nodeId))}/defaults`,

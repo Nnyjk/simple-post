@@ -112,6 +112,11 @@ pub struct MultipartPart {
     /// 有 `path` 时不用它：那份长度由执行层 `stat` 得到。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
+    /// 旧版本内联在 JSON 里的文件字节（base64）。发送时解码成内存字节，它仍是可用的字节来源：
+    /// 排在非空 `path` 与声明的 `size` 之后，先于文本 `value`。用户重新选过文件后 `path` /
+    /// `size` 取代它，这里就不再内联。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base64: Option<String>,
     /// 说明。界面上那一列写着什么，不上线。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
@@ -135,6 +140,10 @@ pub struct BodyFile {
     /// 文件的字节所在的路径（运行请求那台机器上的绝对路径）。
     #[serde(default)]
     pub path: String,
+    /// 旧版本内联在 JSON 里的文件字节（base64）。`path` 为空时执行层解码它当成字节来源；
+    /// 重新选过文件后 `path` 取代它，这里就不再内联。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base64: Option<String>,
 }
 
 impl RequestBody {

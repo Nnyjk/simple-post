@@ -276,6 +276,7 @@ export const createTreeCrud: StateCreator<AppState, [], [], TreeCrudActions> = (
     const original = state.nodes.find((n) => n.id === id);
     const originalDetail = state.endpointDetails[id];
     if (!original || !originalDetail) return null;
+    const originalDefaults = state.nodeDefaults[id];
     const newId = uid();
     const now = Date.now();
     set((s) => {
@@ -306,6 +307,14 @@ export const createTreeCrud: StateCreator<AppState, [], [], TreeCrudActions> = (
           ...s.endpointDetails,
           [newId]: { ...originalDetail, nodeId: newId },
         },
+        // 副本沿用原件「停用了哪些上级条目」的那两列；没有配过的节点本就不在表里，
+        // 与后端 `set_defaults` 只写这两列的形状一致。
+        nodeDefaults: originalDefaults
+          ? {
+              ...s.nodeDefaults,
+              [newId]: { ...originalDefaults, nodeId: newId },
+            }
+          : s.nodeDefaults,
       };
     });
     // `newId` 不是提示——它就是那一行的 id，服务端会采纳它。故这里 resolve 之后没有东西需要
@@ -316,7 +325,13 @@ export const createTreeCrud: StateCreator<AppState, [], [], TreeCrudActions> = (
       set((s) => {
         const nextDetails = { ...s.endpointDetails };
         delete nextDetails[newId];
-        return { nodes: s.nodes.filter((n) => n.id !== newId), endpointDetails: nextDetails };
+        const nextDefaults = { ...s.nodeDefaults };
+        delete nextDefaults[newId];
+        return {
+          nodes: s.nodes.filter((n) => n.id !== newId),
+          endpointDetails: nextDetails,
+          nodeDefaults: nextDefaults,
+        };
       });
     });
     return newId;

@@ -251,16 +251,61 @@ fn no_permission_check_result_is_discarded() {
     let offenders = source_files()
         .into_iter()
         .filter_map(|(path, text)| {
-            let swallowed = text.lines().any(|l| l.trim_start().starts_with(".ok();"));
-            let gates = text.contains("check_permission(");
-            (swallowed && gates).then_some(path)
+            let found = discarded_permission_calls(&text);
+            (!found.is_empty()).then_some((path, found))
         })
         .collect::<Vec<_>>();
     assert!(
         offenders.is_empty(),
-        "these files call check_permission and also end a statement with `.ok();` \
-         — confirm each one is a deliberate, non-permission discard: {offenders:?}"
+        "these call sites discard the permission check's result — confirm each one is a \
+         deliberate, non-permission discard: {offenders:?}"
     );
+}
+
+/// 找出「把 `check_permission` 的结果扔掉」的调用点。
+///
+/// 扫的是**调用本身**而不是某一种收尾写法：先括号配对找到调用的右括号，再看这条语句
+/// 到 `;` 为止的尾巴里有没有 `.ok()`；再看这一列上是不是 `let _ =`。于是
+/// `check_permission(..).ok();`、`check_permission(..).await.ok()?`、
+/// `let _ = check_permission(..).await;` 三种写法都抓得到，而 `?` 传播不会被误伤。
+///
+/// 以 `//` 开头的那一列不扫：本文件与同目录的说明文字里就写着这些反例用法。
+fn discarded_permission_calls(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(at) = text[from..].find("check_permission(") {
+        let start = from + at;
+        let line_start = text[..start].rfind('\n').map_or(0, |p| p + 1);
+        let head = &text[line_start..start];
+        from = start + "check_permission(".len();
+        if head.trim_start().starts_with("//") {
+            continue;
+        }
+
+        // 括号配对：参数里还有嵌套括号，故扫到与调用的 `(` 配对的 `)` 为止。
+        let mut depth = 0usize;
+        let mut close = text.len();
+        for (k, ch) in text[start..].char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = start + k + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let stmt_end = text[close..].find(';').map_or(text.len(), |p| close + p);
+        let tail = &text[close..stmt_end];
+        let discarded = tail.contains(".ok()") || head.trim_start().starts_with("let _ =");
+        if discarded {
+            out.push(format!("L{}", text[..start].matches('\n').count() + 1));
+        }
+    }
+    out
 }
 
 /// Gate B 回归网 —— 绝不用字面量 "global" 过门。

@@ -83,9 +83,7 @@ export function SettingsCategory({
         </header>
       )}
       {variant === 'card' ? (
-        <div className="rounded-lg border border-border/70 bg-card/40 shadow-[0_1px_0_0_rgba(255,255,255,0.02)_inset]">
-          {children}
-        </div>
+        <div className="panel-inset">{children}</div>
       ) : (
         <div className="space-y-3">{children}</div>
       )}

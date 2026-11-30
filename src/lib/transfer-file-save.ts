@@ -11,6 +11,7 @@
 import { IS_TAURI_SHELL } from './tauri-commands';
 import { errorText } from './error-text';
 import { copyText } from './clipboard';
+import { baseName } from './pick-file';
 import type { ExportDocument } from './interchange-types';
 
 export type SaveOutcome = 'saved' | 'cancelled';
@@ -72,12 +73,6 @@ export async function saveGeneratedDocument(doc: ExportDocument): Promise<SaveRe
     throw humanizeSaveError(err);
   }
   return { status: 'saved', fileName: baseName(path) };
-}
-
-/** 桌面返回的是完整路径（Windows 上是 `\` 分隔）。界面只要文件名那一段。 */
-function baseName(path: string): string {
-  const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
-  return cut >= 0 ? path.slice(cut + 1) : path;
 }
 
 /** 复制到剪贴板。次要出口：原生保存对话框被取消时，用户仍然拿得到内容。 */

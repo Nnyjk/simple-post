@@ -97,6 +97,12 @@ export interface MultipartPart {
    * 有 `path` 时不用它。
    */
   size?: number;
+  /**
+   * 旧版本内联在 JSON 里的文件字节（base64）。发送时解码成内存字节；它仍然是一种可用的
+   * 字节来源，排在非空 `path` 与声明的 `size` 之后。用户重新选过文件后 `path` / `size`
+   * 取代它，这里就不再内联。
+   */
+  base64?: string;
   /** 说明。界面上那一列写着什么，不上线。 */
   description?: string;
 }
@@ -115,6 +121,11 @@ export interface BodyFile {
   contentType: string;
   /** 文件路径（运行请求那台机器上的绝对路径）。字节由执行层按它现读。 */
   path: string;
+  /**
+   * 旧版本内联在 JSON 里的文件字节（base64）。`path` 为空时发送会解码它当成字节来源；
+   * 重新选过文件后 `path` 取代它，这里就不再内联。
+   */
+  base64?: string;
 }
 
 export interface RequestBody {

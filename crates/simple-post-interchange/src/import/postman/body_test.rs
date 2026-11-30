@@ -7,7 +7,7 @@ use crate::diagnostics::Severity;
 
 use super::support::{endpoints_in_order, parse_ok};
 
-/// 测试侧的 `MultipartPart` 镜像：与 `src/lib/multipart.ts` 的线格式一致，
+/// 测试侧的 `MultipartPart` 镜像：与 `src/lib/body/index.ts` 的线格式一致，
 /// 故这里能反序列化成功，正说明导入写出的 JSON 发送侧读得懂。
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]

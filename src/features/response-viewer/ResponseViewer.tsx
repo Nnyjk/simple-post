@@ -13,14 +13,7 @@ import { useAppStore, useActiveEndpointResource } from '@/stores/app-store';
 import { Tabs } from '@/components/ui/tabs';
 import { Button } from '@/components/ui/button';
 import { Tooltip } from '@/components/ui/tooltip';
-import {
-  formatBytes,
-  formatDuration,
-  statusColorVar,
-  statusTextClass,
-  cn,
-  tryFormatJson,
-} from '@/lib/utils';
+import { formatBytes, formatDuration, statusTextClass, cn, tryFormatJson } from '@/lib/utils';
 import { gsap, motionSafe, useGSAP } from '@/lib/gsap';
 import { copyText } from '@/lib/clipboard';
 import { ResponseHistory } from './ResponseHistory';
@@ -193,9 +186,9 @@ export function ResponseViewer() {
     );
   }
 
-  // 图标是块色（固定色相，两档同值），状态码文字走语义档 —— 固定色相在浅色 card 上只有
-  // 2.3:1，见 `statusTextClass`。
-  const statusColor = statusColorVar(response.status);
+  // 状态码与图标走同一档语义色：固定色相在浅色 card 上只有 2.3:1（图标同理），
+  // 而 `-foreground` / 基础色档是主题换极性的那一档，见 `statusTextClass`。
+  const statusClass = statusTextClass(response.status);
   const isError = response.status >= 400;
 
   return (
@@ -204,13 +197,11 @@ export function ResponseViewer() {
       <div className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-2">
         <div ref={statusPillRef} className="flex items-center gap-2 will-change-transform">
           {isError ? (
-            <XCircle className="h-4 w-4" style={{ color: statusColor }} />
+            <XCircle className={cn('h-4 w-4', statusClass)} />
           ) : (
-            <CheckCircle2 className="h-4 w-4" style={{ color: statusColor }} />
+            <CheckCircle2 className={cn('h-4 w-4', statusClass)} />
           )}
-          <span className={cn('text-sm font-semibold', statusTextClass(response.status))}>
-            {response.status}
-          </span>
+          <span className={cn('text-sm font-semibold', statusClass)}>{response.status}</span>
           <span className="text-sm text-muted-foreground">{response.statusText}</span>
         </div>
         <div className="flex items-center gap-1 text-xs text-muted-foreground">

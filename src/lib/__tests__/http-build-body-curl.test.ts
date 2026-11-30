@@ -145,6 +145,32 @@ describe('http-build: cURL parity with fetch', () => {
     assert.ok(curl.includes('@"C:\\tmp\\a;b.bin";filename=a.bin'), curl);
   });
 
+  it('旧格式内联 base64 的分片按文件预览，不是空文本字段', () => {
+    const content = JSON.stringify([
+      { name: 'f', value: '', enabled: true, filename: 'a.bin', base64: 'AAEC' },
+    ]);
+    const i = input({ method: 'POST', body: { mode: 'multipart', content } });
+    const curl = buildCurlCommand(i);
+    assert.ok(curl.includes(`-F 'f=@a.bin;`), curl);
+    assert.ok(!curl.includes('--form-string'), curl);
+    // 那几个字节没法在命令行里复现：命令后面有一句说明，别让人以为 @a.bin 会读到真文件。
+    assert.ok(curl.includes('旧格式内联在请求体里的'), curl);
+  });
+
+  it('binary 的旧格式内联字节同样带一句说明', () => {
+    const content = JSON.stringify({
+      name: 'a.bin',
+      size: 3,
+      contentType: '',
+      path: '',
+      base64: 'AAEC',
+    });
+    const i = input({ method: 'POST', body: { mode: 'binary', content } });
+    const curl = buildCurlCommand(i);
+    assert.ok(curl.includes(`--data-binary @'a.bin'`), curl);
+    assert.ok(curl.includes('旧格式内联在请求体里的'), curl);
+  });
+
   it('uses uppercase method verb', () => {
     const i = input({ method: 'POST', body: { mode: 'json', content: '{}' } });
     const curl = buildCurlCommand(i);

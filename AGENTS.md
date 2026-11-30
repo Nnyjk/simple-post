@@ -66,6 +66,8 @@
 4. `crates/simple-post-server/src/web_api/` 的路由（`.route()` 注册在 `web_api/router.rs::build_router`，处理函数在 `web_api/routes/<resource>.rs`）
 5. 浏览器可调时再加 `WEB_ROUTES` 条目（`src/lib/tauri-commands/web-routes.ts`）
 
+`router.rs` 允许 REST-only 端点（前端不调、供外部或 MCP 直调），目前四条是 `GET /api/projects/{id}`、`GET /api/nodes/{id}`、`GET /api/nodes/{id}/endpoint-detail`、`POST /api/spec/upsert`，清单在 `crates/simple-post-server/src/web_api/spec/` 的路由表里；这是「五处协同改动」纪律的刻意例外，不是漏注册。
+
 两侧都要的 DTO 放 `crates/simple-post-server/src/dto.rs`，**不放** `commands/`（否则 server 又与 `tauri::State` 绑上）。`src-tauri/src/commands/dto.rs` 只是 `pub use` 的兼容面。
 
 **Tauri 命令的参数就是 REST body，逐字段摊平。** `#[tauri::command]` 按参数名绑定（宏会先过 `to_lower_camel_case`），从不反序列化 payload；REST 侧把整个对象喂给 `Json<SomeOpts>`。故参数列表要把结构体字段一个个写出来——写成 `opts: ImportPreviewOpts` 能编译、Rust 测试全绿、web 形状完美，而每一次桌面调用都以 `invalid args … missing required key opts` 失败。回归网是 `src-tauri/src/commands/interchange_test.rs` 与 `crates/simple-post-server/src/web_api/routes/interchange_test.rs`。
@@ -84,7 +86,7 @@
 
 ### 共享样本：一份规则，两处实现
 
-请求装配、body 解析、base URL、OAuth2、动态变量、批量顺序、父子放置这些规则在 Rust 与 TS 各写一遍，**由 `fixtures/*.json` 钉住**。改动任何一条规则就改两处，否则样本会红；样本与两侧实现必须同一个提交落地（按语言拆 PR 会让中间那次提交一边读不动样本）。
+请求装配、body 解析、路径参数、base URL、OAuth2、动态变量、批量顺序、父子放置、GraphQL、Header/鉴权继承这些规则在 Rust 与 TS 各写一遍，**由 `fixtures/*.json` 钉住**。改动任何一条规则就改两处，否则样本会红；样本与两侧实现必须同一个提交落地（按语言拆 PR 会让中间那次提交一边读不动样本）。
 
 | 样本 | 两侧实现 |
 |---|---|
@@ -98,6 +100,7 @@
 | `collection-order-parity.json` | `db::nodes::ordered_subtree_endpoints` / `src/features/batch-run/model/collect.ts` |
 | `placement-parity.json` | `ResourceNodeType::may_under` / `src/lib/node-placement.ts` |
 | `graphql-parity.json` | `graphql_payload` / `src/lib/http-build/prepare.ts` |
+| `inheritance-parity.json` | `core::inherit` / `src/lib/inherit.ts` |
 
 两侧的读取器都要 `deny_unknown_fields` 并数一遍条目数——键名漂了会让整条测试静默空转。
 
@@ -132,7 +135,7 @@ npm run test:mcp       # MCP 端到端（需已编译二进制）
 npm run test:web:auth      # serve-web bearer 鉴权集成
 npm run test:web:basepath  # serve-web 反代基础路径集成
 npm run perf:bench     # serve-web p50/p95/p99（--assert 卡 200ms p95）
-npm run release        # 一次发布：4 个版本源 + 2 个锁文件 → PR → rebase merge → 注解 tag（-- --dry-run 只打印计划，-- --publish 填正文并取消草稿）
+npm run release        # 一次发布：4 个版本源 + 2 个锁文件 → PR → rebase merge → 注解 tag → 等流水线成功并按提交前缀填好发布说明（-- --dry-run 只打印计划，-- --publish 连草案一起取消）
 
 cargo test --workspace
 cargo test -p simple-post-core

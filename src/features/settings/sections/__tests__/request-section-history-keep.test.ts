@@ -14,9 +14,19 @@ import { resolve } from 'node:path';
 
 import { parseHistoryKeepDraft } from '@/stores/slices/history-keep';
 
-const source = readFileSync(
-  resolve(process.cwd(), 'src/features/settings/sections/RequestSection.tsx'),
-  'utf8',
+/**
+ * 剥掉注释，只留代码。
+ *
+ * 必须剥：`RequestSection.tsx` 的注释里会写出与断言相同的字面量（`updateResponseHistoryKeep(`
+ * 就在说明文字里出现过），不剥的话源码级断言会被自己的说明文字满足 —— 一条不可能失败的
+ * 回归测试比没有更糟。
+ */
+function code(text: string): string {
+  return text.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+}
+
+const source = code(
+  readFileSync(resolve(process.cwd(), 'src/features/settings/sections/RequestSection.tsx'), 'utf8'),
 );
 
 describe('历史保留条数：草稿的解析', () => {

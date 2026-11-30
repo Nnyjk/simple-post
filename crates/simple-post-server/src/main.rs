@@ -86,9 +86,10 @@ enum Cmd {
     /// Run as MCP daemon (HTTP transport by default).
     #[command(name = "mcp")]
     Mcp {
-        /// Transport: `http` (default) or `stdio`. `stdio` here routes
-        /// through the same HTTP server; use the separate
-        /// `simple-post-mcp` binary for real stdio mode.
+        /// Only `http` is accepted: this daemon serves HTTP only. The
+        /// flag stays because both supervisors spawn `mcp` with it
+        /// spelled out; a real stdio mode is the separate
+        /// `simple-post-mcp` binary. Any other value exits 2.
         #[arg(long, default_value = "http")]
         transport: String,
 

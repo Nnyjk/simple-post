@@ -57,7 +57,7 @@ graph TD
 - **渲染进程**组装「这一次发什么」：`src/lib/http-build/prepare.ts::prepareRequest`（唯一组装函数），因为草稿的未保存编辑只有它知道。
 - **后端**组装「这个端点是什么」：`crates/simple-post-mcp/src/variable_fill/resolve.rs::resolve_endpoint` / `resolve_endpoint_with`（动态变量值先并进变量池），MCP 的 `api_call_endpoint` 与 `api_run_request` 共用它。
 
-两条路径的**规则必须逐条相同**，而规则写了两处，所以由共享样本钉住：`fixtures/resolve-parity.json`（15 条，含路径改写→拼接→模板替换→斜杠收拢的次序）、`multipart-parity.json`、`body-parity.json`、`base-url-parity.json`、`oauth2-*.json`、`path-params-parity.json`、`dynamic-parity.json`、`collection-order-parity.json`、`placement-parity.json`。**改动任何一条规则就改两处**，否则样本红。唯一的例外是路径前缀改写本身：它的实现只有一处（`crates/simple-post-core/src/url.rs::apply_rewrite`），MCP 侧与导入导出侧都转发到它。
+两条路径的**规则必须逐条相同**，而规则写了两处，所以由共享样本钉住：`fixtures/resolve-parity.json`（15 条，含路径改写→拼接→模板替换→斜杠收拢的次序）、`body-parity.json`、`base-url-parity.json`、`oauth2-*.json`、`path-params-parity.json`、`dynamic-parity.json`、`collection-order-parity.json`、`placement-parity.json`、`inheritance-parity.json`、`graphql-parity.json`。**改动任何一条规则就改两处**，否则样本红。唯一的例外是路径前缀改写本身：它的实现只有一处（`crates/simple-post-core/src/url.rs::apply_rewrite`），MCP 侧与导入导出侧都转发到它。
 
 装配顺序与细节见 [04-request-pipeline.md](04-request-pipeline.md)；样本清单与读取器见 [08-interchange-and-parity.md](08-interchange-and-parity.md)。
 

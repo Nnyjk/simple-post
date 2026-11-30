@@ -1,8 +1,8 @@
 //! 节点上的继承配置：这一层自己的 Header / 鉴权，以及它关掉的上级条目。
 //!
 //! 模块与集合的这两份住在这里；接口自己的 Header 与鉴权在 [`super::EndpointDetail`]，
-//! 接口行只用后两项（停用了哪些上级 Header、是否停用上级鉴权）。合并规则只有一处实现：
-//! [`crate::inherit`]。
+//! 接口行只用后两项（停用了哪些上级 Header、是否停用上级鉴权）。合并规则有两处实现：
+//! [`crate::inherit`]（`core::inherit`）与 `src/lib/inherit.ts`，由 `fixtures/inheritance-parity.json` 对账。
 
 use serde::{Deserialize, Serialize};
 

@@ -185,7 +185,6 @@ pub fn run() {
             crate::commands::node_scripts_get,
             crate::commands::node_scripts_update,
             crate::commands::node_defaults_list,
-            crate::commands::node_defaults_get,
             crate::commands::node_defaults_update,
             crate::commands::environments_list,
             crate::commands::environments_create,

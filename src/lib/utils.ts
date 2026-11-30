@@ -88,21 +88,17 @@ export function methodColorVar(method: string): string {
   }
 }
 
-export function statusColorVar(status: number): string {
-  if (status >= 500) return 'hsl(0 72% 51%)';
-  if (status >= 400) return 'hsl(38 92% 50%)';
-  if (status >= 300) return 'hsl(217 91% 60%)';
-  if (status >= 200) return 'hsl(142 71% 45%)';
-  return 'hsl(220 14% 46%)';
-}
-
 /**
- * 状态码的**文字**色档。`statusColorVar` 是块色（给图标用），文字不能跟着用：那些色相
- * 不随主题变化，浅色 card 上绿字只有 2.3:1。`-foreground` 才是主题换极性的文字档。
+ * 状态码的**文字**色档。分档：2xx 成功 → `text-success-foreground`；3xx 只是去向提示，
+ * 不算失败，故走中性档 `text-muted-foreground`；4xx 与 5xx 同为「这次调用没成」，都用
+ * `text-destructive`（浅色档 `5 59% 44%`、暗色档 `354 100% 80%`，两档在 card 上都过
+ * 5:1）。4xx/5xx 靠状态码本身区分即可，不必再占一个颜色档。
+ *
+ * 这里原本还有一份固定 HSL 的 `statusColorVar`，被当文字色用时浅色 card 上只有 2.3:1
+ * ——那类色相不随主题变化，配不上会换极性的 `-foreground` token，故已删去。
  */
 export function statusTextClass(status: number): string {
-  if (status >= 500) return 'text-destructive';
-  if (status >= 400) return 'text-warning-foreground';
+  if (status >= 400) return 'text-destructive';
   if (status >= 300) return 'text-muted-foreground';
   if (status >= 200) return 'text-success-foreground';
   return 'text-muted-foreground';

@@ -110,9 +110,13 @@ pub fn serve_web(opts: ServeWebOptions) {
     let auto_start = match mcp_auto_start {
         Some(v) => {
             if let Ok(pool) = crate::db::init(&data_path) {
-                let _ = crate::db::with_tx(&pool, |c| {
+                if let Err(e) = crate::db::with_tx(&pool, |c| {
                     crate::db::preferences::set(c, crate::db::preferences::keys::MCP_AUTO_START, &v)
-                });
+                }) {
+                    // 持久化失败不该拦住这次启动：本次仍按显式 flag 走，下次启动会退回
+                    // 旧值，故留一行让用户知道 flag 没被记住。
+                    eprintln!("[serve-web] failed to persist mcp.auto_start: {e:?}");
+                }
             }
             Some(v)
         }

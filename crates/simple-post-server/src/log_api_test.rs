@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use simple_post_core::logbuf::{self, LogLevel};
 
 use crate::log_api::{
-    append_client_event, export, export_to_disk_in, log_dir_at, redact_credentials,
+    append_client_event, export, export_to_disk_in, log_dir_at, redact_credentials, write_unique,
     CLIENT_FIELD_LIMIT_CHARS,
 };
 
@@ -244,6 +244,9 @@ fn log_dir_nests_under_the_app_segment() {
 }
 
 /// 同一秒里导出两次不能互相覆盖：建议文件名只精确到秒，第二次落成 `…-2.txt`。
+///
+/// 只打 `write_unique`，不连跑两次 `export_to_disk_in`：后者按墙钟取时间戳，两次调用
+/// 恰好跨过一秒边界时建议名本就不同，用例会随机红。
 #[test]
 fn a_second_export_in_the_same_second_lands_beside_the_first() {
     let dir = std::env::temp_dir().join(format!(
@@ -252,23 +255,17 @@ fn a_second_export_in_the_same_second_lands_beside_the_first() {
         simple_post_core::domain::uid()
     ));
     let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("临时目录建不出来");
 
-    logbuf::record(LogLevel::Error, "test::disk-dup", "dup-marker");
-    let first = export_to_disk_in(&dir, "errors")
-        .expect("写盘不该失败")
-        .expect("刚写入一条 Error，导出不空");
-    let second = export_to_disk_in(&dir, "errors")
-        .expect("写盘不该失败")
-        .expect("刚写入一条 Error，导出不空");
+    let suggested = "simple-post-errors-20261130-000000.txt";
+    let (first, first_path) = write_unique(&dir, suggested, "dup-marker").expect("写盘不该失败");
+    let (second, second_path) = write_unique(&dir, suggested, "dup-marker").expect("写盘不该失败");
 
-    assert_ne!(first.file_name, second.file_name, "第二次导出盖掉了第一份");
-    assert_eq!(
-        second.file_name,
-        format!("{}-2.txt", first.file_name.trim_end_matches(".txt"))
-    );
-    for file in [&first, &second] {
-        let written = std::fs::read_to_string(&file.path).expect("文件已落盘");
-        assert!(written.contains("dup-marker"), "{}", file.path);
+    assert_eq!(first, suggested);
+    assert_eq!(second, "simple-post-errors-20261130-000000-2.txt");
+    for path in [first_path, second_path] {
+        let written = std::fs::read_to_string(&path).expect("文件已落盘");
+        assert!(written.contains("dup-marker"), "{}", path.display());
     }
 
     std::fs::remove_dir_all(&dir).ok();

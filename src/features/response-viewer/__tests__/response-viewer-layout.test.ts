@@ -41,13 +41,13 @@ function isFlexColumn(className: string): boolean {
  * 向后抓到*有数据*分支的 flex 容器，测试就会拿它本该拒绝的那段片段通过 —— 一条不可能
  * 失败的回归测试比没有更糟，因为它随后会被当作证据引用。
  *
- * `const statusColor` 是有数据分支的第一条语句，故它之前的都属于空状态分支。
+ * `const statusClass` 是有数据分支的第一条语句，故它之前的都属于空状态分支。
  */
 function emptyBranch(): string {
   const body = code(SRC);
   const start = body.indexOf('if (!response)');
   assert.notEqual(start, -1, 'the empty-state branch is gone');
-  const end = body.indexOf('const statusColor', start);
+  const end = body.indexOf('const statusClass', start);
   assert.notEqual(end, -1, 'the populated branch marker is gone; update this slice');
   return body.slice(start, end);
 }
@@ -80,7 +80,7 @@ describe('ResponseViewer: both branches give the history strip a flex column to 
 
   it('the populated branch wraps its children in a flex column', () => {
     const body = code(SRC);
-    const populated = body.slice(body.indexOf('const statusColor'));
+    const populated = body.slice(body.indexOf('const statusClass'));
     const wrapper = populated.match(/<section\s+className="([^"]*h-full[^"]*)"/);
     assert.ok(wrapper, "expected the populated branch's <section>");
     assert.ok(

@@ -303,6 +303,7 @@ fn parts_from_example(media: &Value) -> Vec<MultipartPart> {
             content_type: None,
             path: None,
             size: None,
+            base64: None,
             description: None,
         })
         .collect()
@@ -328,6 +329,7 @@ fn parts_from_properties(media: &Value) -> Vec<MultipartPart> {
             content_type: None,
             path: None,
             size: None,
+            base64: None,
             description: None,
         })
         .collect()

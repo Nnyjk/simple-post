@@ -17,6 +17,8 @@ import {
   ancestorDefaults,
   inheritedAuthRow,
   inheritedHeaderRows,
+  nodeDefaultsOf,
+  toggleDisabled,
   type DefaultsNode,
 } from '@/lib/inherit';
 import { buildVarEntries } from './model/varEntries';
@@ -119,19 +121,14 @@ export function HttpTester() {
    * 祖先链（外 → 内，不含自己）与自己的两项：继承来的 Header / 鉴权由它们与本接口自己那份
    * 合成线上那一份。
    *
-   * 草稿还没落进树，故它没有祖先可上溯，也还没有 `nodes` 行可写——`isDraft` 时前者回空链、
-   * 后者只影响勾选框可否点击。
+   * 草稿照常参与继承；它没有 `nodes` 行，故勾选框禁用。
    */
   const defaultsChain: DefaultsNode[] = useMemo(
     () => ancestorDefaults({ nodes: allNodes, defaults: nodeDefaults }, endpoint),
     [allNodes, nodeDefaults, endpoint],
   );
-  const selfDefaults: { disabledHeaders: string[]; authInheritDisabled: boolean } = useMemo(
-    () =>
-      (endpoint ? nodeDefaults[endpoint.id] : undefined) ?? {
-        disabledHeaders: [],
-        authInheritDisabled: false,
-      },
+  const selfDefaults = useMemo(
+    () => nodeDefaultsOf(nodeDefaults, endpoint?.id ?? null),
     [nodeDefaults, endpoint],
   );
 
@@ -180,12 +177,7 @@ export function HttpTester() {
   const toggleInheritedHeader = useCallback(
     (headerId: string, enabled: boolean) => {
       if (!endpoint || isDraft) return;
-      const current = selfDefaults.disabledHeaders;
-      const next = enabled
-        ? current.filter((id) => id !== headerId)
-        : current.includes(headerId)
-          ? current
-          : [...current, headerId];
+      const next = toggleDisabled(selfDefaults.disabledHeaders, headerId, enabled);
       void updateNodeDefaults(endpoint.id, { disabledHeaders: next });
     },
     [endpoint, isDraft, selfDefaults.disabledHeaders, updateNodeDefaults],

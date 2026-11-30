@@ -32,7 +32,7 @@ const NO_RULES: RewriteRule[] = [];
 const DRAG_MIME = 'application/x-simple-post-rewrite';
 
 /**
- * 在途拖拽的兜底下标。挂在模块作用域而不是 state 上：`drop` 事件里读 `DataTransfer`
+ * 在途拖拽的备用下标。挂在模块作用域而不是 state 上：`drop` 事件里读 `DataTransfer`
  * 偶尔拿不到载荷（某些嵌入式 WebView 与自动化拖拽都这样），那时只能靠这份记录。
  */
 let draggingRule: { moduleId: string; index: number } | null = null;

@@ -476,3 +476,121 @@ fn a_fresh_boundary_is_unique_per_call_and_fits_the_rfc_length_cap() {
     assert_ne!(a, b);
     assert!(a.len() <= 70, "RFC 2046 caps the boundary at 70: {a}");
 }
+
+// -------------------------------------------------------------------------
+// 旧格式内联的 base64 字节
+// -------------------------------------------------------------------------
+
+/// 旧版本把文件内容内联进分片里（`base64`，没有 `path` / `size`）。那条路必须还能发出字节。
+fn legacy_base64_part(name: &str, base64: &str) -> MultipartPart {
+    MultipartPart {
+        name: name.to_string(),
+        enabled: true,
+        filename: Some(format!("{name}.bin")),
+        base64: Some(base64.to_string()),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_legacy_base64_part_sends_the_decoded_bytes_as_a_file() {
+    // "AAEC" 是 [0x00, 0x01, 0x02]：解码后是三个字节，长度不是 base64 串的长度。
+    let assembled =
+        assemble_with_boundary(&[legacy_base64_part("f", "AAEC")], "XYZ").expect("assemble");
+
+    let declared = assembled.body.len();
+    let bytes = read_all(assembled.body, CHUNK_BYTES).expect("read");
+    let text = String::from_utf8_lossy(&bytes).to_string();
+
+    assert!(
+        text.contains("Content-Disposition: form-data; name=\"f\"; filename=\"f.bin\""),
+        "{text}"
+    );
+    assert!(
+        text.contains("Content-Type: application/octet-stream"),
+        "an inline part without a type still reads as a file: {text}"
+    );
+    // 分片内容就是解码后的三个字节（`\r\n` + 0x00 0x01 0x02 + `\r\n`）。
+    let framed: &[u8] = b"\r\n\0\x01\x02\r\n";
+    assert!(bytes.windows(framed.len()).any(|w| w == framed), "{text}");
+    assert_eq!(
+        declared as usize,
+        bytes.len(),
+        "the declared length must be the decoded byte count"
+    );
+}
+
+#[test]
+fn a_legacy_base64_part_keeps_its_own_content_type() {
+    let mut part = legacy_base64_part("f", "AAEC");
+    part.content_type = Some("image/png".to_string());
+    let assembled = assemble_with_boundary(&[part], "XYZ").expect("assemble");
+    let bytes = read_all(assembled.body, CHUNK_BYTES).expect("read");
+    let text = String::from_utf8_lossy(&bytes).to_string();
+    assert!(text.contains("Content-Type: image/png"), "{text}");
+    assert!(!text.contains("application/octet-stream"), "{text}");
+}
+
+#[test]
+fn legacy_base64_and_text_parts_interleave_in_declaration_order() {
+    let parts = [text_part("title", "报告"), legacy_base64_part("f", "AQID")];
+    let assembled = assemble_with_boundary(&parts, "XYZ").expect("assemble");
+    let bytes = read_all(assembled.body, CHUNK_BYTES).expect("read");
+
+    let title = "报告".as_bytes();
+    let title_at = bytes
+        .windows(title.len())
+        .position(|w| w == title)
+        .expect("title part");
+    let inline = b"\r\n\x01\x02\x03\r\n";
+    let bytes_at = bytes
+        .windows(inline.len())
+        .position(|w| w == inline)
+        .expect("inline part");
+    assert!(title_at < bytes_at, "declaration order must be preserved");
+}
+
+#[test]
+fn invalid_base64_names_the_part() {
+    let err = assemble_with_boundary(&[legacy_base64_part("upload", "not base64!!")], "XYZ")
+        .expect_err("assemble must fail");
+    assert!(err.contains("upload"), "{err}");
+    assert!(err.contains("base64"), "{err}");
+}
+
+#[test]
+fn a_binary_body_with_inline_bytes_sends_the_decoded_bytes() {
+    let body = OutboundBody::from_file(&BodyFile {
+        base64: Some("AAEC".to_string()),
+        ..Default::default()
+    })
+    .expect("from_file");
+
+    assert_eq!(body.len(), 3, "the length is the decoded byte count");
+    assert_eq!(body.as_inline(), Some(&[0u8, 1, 2][..]));
+    assert_eq!(read_all(body, CHUNK_BYTES).expect("read"), vec![0, 1, 2]);
+}
+
+#[test]
+fn a_path_wins_over_inline_bytes() {
+    let file = TempFile::with("both.bin", b"disk");
+    let body = OutboundBody::from_file(&BodyFile {
+        path: file.path_string(),
+        base64: Some("AAEC".to_string()),
+        ..Default::default()
+    })
+    .expect("from_file");
+
+    assert_eq!(body.len(), 4);
+    assert_eq!(read_all(body, CHUNK_BYTES).expect("read"), b"disk".to_vec());
+}
+
+#[test]
+fn invalid_inline_bytes_in_a_binary_body_are_reported() {
+    let err = OutboundBody::from_file(&BodyFile {
+        base64: Some("not base64!!".to_string()),
+        ..Default::default()
+    })
+    .expect_err("must fail");
+    assert!(err.contains("base64"), "{err}");
+}

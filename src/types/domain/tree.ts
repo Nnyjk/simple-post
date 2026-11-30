@@ -125,8 +125,8 @@ export interface EndpointResource extends ResourceNode {
  * 一个节点上的继承配置，是 `simple_post_core::domain::NodeDefaults` 的 TS 镜像。
  *
  * 模块与集合的四项都在这里；接口只填后两项——它自己的 Header 与鉴权在 `EndpointDetail`
- * 里。合并规则只有一处实现：`src/lib/inherit.ts`（与 `core::inherit` 逐条同规则，由
- * `fixtures/inheritance-parity.json` 钉住）。
+ * 里。合并规则有两处实现：`core::inherit` 与 `src/lib/inherit.ts`，由
+ * `fixtures/inheritance-parity.json` 对账。
  */
 export interface NodeDefaults {
   nodeId: string;

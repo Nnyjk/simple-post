@@ -113,8 +113,9 @@ function resolveMultipartBody(content: string, vars: Record<string, string>): Re
     // 文件分片只有路径与文件名：路径不是用户填的模板，模板化它会把目录名里的 `{{` 当成变量。
     // 分片名也不模板化——它与文件名一起描述「哪个文件」，不是用户填的值。
     //
-    // 判据与执行层同一条（`isFilePart`）：**非空**路径，或声明了字节数（浏览器上传）。`path: ""`
-    // 且没有 `size` 的分片执行层发的是文本，这里就得照文本模板化。
+    // 判据与执行层同一条（`isFilePart`）：**非空**路径，或声明了字节数（浏览器上传），或
+    // 内联了旧版 base64 字节。`path: ""` 且这三样都没有的分片执行层发的是文本，这里就得照
+    // 文本模板化。
     if (isFilePart(part)) return part;
     const name = resolveVarsWithMissing(part.name, vars);
     const value = resolveVarsWithMissing(part.value, vars);
@@ -126,13 +127,16 @@ function resolveMultipartBody(content: string, vars: Record<string, string>): Re
 }
 
 /**
- * `binary` 模式：文件描述原样带出去，执行层据 `path` 读盘。文件描述读不出来（内容不是那份
- * JSON）时没有 body：发一个空 body 好过发一段被改写过的文本。
+ * `binary` 模式：文件描述原样带出去，执行层据 `path`（或旧版内联的 `base64`）取字节。文件
+ * 描述读不出来（内容不是那份 JSON）时没有 body：发一个空 body 好过发一段被改写过的文本。
+ *
+ * **原样透传**，与 Rust `body::resolve_binary_body` 同一条：重新序列化会改变键序与空白，
+ * 同一份内容在两侧落出不同的 body。
  */
 function resolveBinaryBody(content: string): ResolvedBody {
   const file = parseBodyFile(content);
   if (!file) return emptyBody();
-  return { text: JSON.stringify(file), missing: [] };
+  return { text: content, missing: [] };
 }
 
 // -------------------------------------------------------------------------
@@ -215,10 +219,11 @@ export function serializeFormFields(fields: FormField[]): string {
 
 /**
  * 文件分片还是文本分片。判据与 Rust `multipart::is_file_part` 同一条：有非空 `path`，或声明了
- * 字节数（浏览器上传，`size` 在）。**空串路径不算**——那是「切到文件但还没选」，线上按文本分片发。
+ * 字节数（浏览器上传，`size` 在），或内联了旧版 base64 字节。**空串路径不算**——那是「切到
+ * 文件但还没选」，线上按文本分片发。
  */
 export function isFilePart(part: MultipartPart): boolean {
-  return (part.path ?? '') !== '' || part.size !== undefined;
+  return (part.path ?? '') !== '' || part.size !== undefined || part.base64 !== undefined;
 }
 
 /**
@@ -264,6 +269,10 @@ export function parseMultipartParts(content: string): MultipartPart[] {
     const size = r.size === undefined || r.size === null ? undefined : uint(r.size);
     if (size === null) return [];
     if (size !== undefined) part.size = size;
+    // 旧版本内联的文件字节。类型不对与其余字段同一条规则：整份作废。
+    const base64 = optStr(r.base64);
+    if (base64 === null) return [];
+    if (base64 !== undefined) part.base64 = base64;
     const description = optStr(r.description);
     if (description === null) return [];
     if (description !== undefined) part.description = description;
@@ -301,13 +310,18 @@ export function parseBodyFile(content: string): BodyFile | null {
   // 字节数是非负整数：`-1` 与 `1.5` 都不是「文件有多少字节」。
   const size = r.size === undefined ? 0 : uint(r.size);
   if (size === null) return null;
+  // 旧版本内联的文件字节。缺省与 `null` 都是「没有内联字节」，类型不对才算读不出来。
+  const base64 = optStr(r.base64);
+  if (base64 === null) return null;
 
-  return {
+  const file: BodyFile = {
     name: wellFormed(name),
     size,
     contentType: wellFormed(contentType),
     path: wellFormed(path),
   };
+  if (base64 !== undefined) file.base64 = base64;
+  return file;
 }
 
 /**

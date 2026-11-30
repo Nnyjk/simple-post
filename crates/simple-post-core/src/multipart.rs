@@ -5,6 +5,10 @@
 //! JSON 文本；文件分片只记路径，字节由这里在发请求时按路径现读并流式写出。故库里、历史
 //! 快照里与线上 JSON 里都没有文件内容，大文件也不会被整段读进内存。
 //!
+//! **唯一的例外是旧版本写下的行**：那时文件内容内联在分片的 `base64` 里（`binary` 的文件
+//! 描述同理）。那些字节仍然可用——这里解码后当成内存字节发出，长度取解码后的真实字节数。
+//! 用户重新选过文件后 `path` / `size` 取代它们，新写入的行不再内联。
+//!
 //! 产物是 [`OutboundBody`]：一串「整段字节」与「文件」的分段，附带**精确**的总字节数。
 //! 执行层拿它流式发出，并据此补 `Content-Length`（流式 body 没有长度提示，缺了它服务端会
 //! 把请求读成 chunked）。
@@ -101,10 +105,12 @@ fn part_content_type(part: &MultipartPart) -> Option<&str> {
     None
 }
 
-/// 这一分片是不是文件分片。两种来源：本机路径（桌面、MCP），或这次请求上传的字节
-/// （Web 形态，靠声明的 `size` 认出来）。两种都不是就是文本分片。
+/// 这一分片是不是文件分片。三种来源：本机路径（桌面、MCP）、这次请求上传的字节（Web 形态，
+/// 靠声明的 `size` 认出来），或旧版本内联在 JSON 里的 `base64`。三种都不是就是文本分片。
 pub fn is_file_part(part: &MultipartPart) -> bool {
-    part.path.as_deref().is_some_and(|p| !p.is_empty()) || part.size.is_some()
+    part.path.as_deref().is_some_and(|p| !p.is_empty())
+        || part.size.is_some()
+        || part.base64.is_some()
 }
 
 /// `Content-Disposition` 里的文件名：写了就用，没写就取路径的最后一段。
@@ -170,19 +176,27 @@ impl OutboundBody {
     }
 
     /// 一个文件就是整个请求体（`binary` 模式）。
+    ///
+    /// 字节来源优先取路径；路径为空时解码旧版本内联的 `base64`，长度取解码后的真实字节数。
     pub fn from_file(file: &BodyFile) -> Result<Self, String> {
-        if file.path.trim().is_empty() {
-            return Err("the binary request body has no file path".to_string());
-        }
-        let len = file_len(&file.path)?;
-        Ok(Self {
-            segments: vec![Segment::File {
-                path: PathBuf::from(&file.path),
+        if !file.path.trim().is_empty() {
+            let len = file_len(&file.path)?;
+            return Ok(Self {
+                segments: vec![Segment::File {
+                    path: PathBuf::from(&file.path),
+                    len,
+                }],
                 len,
-            }],
-            len,
-            uploads: None,
-        })
+                uploads: None,
+            });
+        }
+        let Some(raw) = file.base64.as_deref() else {
+            return Err("the binary request body has no file path".to_string());
+        };
+        let bytes = decode_base64(raw).map_err(|e| {
+            format!("the binary request body has inline bytes that are not valid base64: {e}")
+        })?;
+        Ok(Self::inline(bytes))
     }
 
     /// `binary` 模式，文件由这次请求上传：长度取声明值，字节从通道里来。
@@ -361,7 +375,8 @@ pub struct AssembledMultipart {
     pub body: OutboundBody,
 }
 
-/// 分片数组 + 现生成的 boundary → 装配好的请求体。文件分片只按本机路径取字节。
+/// 分片数组 + 现生成的 boundary → 装配好的请求体。文件分片按本机路径取字节；旧版本内联的
+/// `base64` 分片解码成内存字节。
 pub fn assemble(parts: &[MultipartPart]) -> Result<AssembledMultipart, String> {
     let boundary = new_boundary();
     assemble_inner(parts, &boundary, None)
@@ -442,22 +457,35 @@ fn assemble_inner(
                     len: size,
                 });
             }
-            // 有声明长度的没路径分片 = 这次请求上传的文件。长度只认声明值：通道里没有
-            // 长度可量，`Content-Length` 与进度分母都得靠它。
-            None => match part.size {
-                Some(size) if uploads.is_some() => {
+            // 没有路径的分片，字节来源三选一：这次请求上传的（`size`）、旧版本内联的
+            // （`base64`）、文本 `value`。
+            None => {
+                if let Some(size) = part.size {
+                    // 有声明长度的没路径分片 = 这次请求上传的文件。长度只认声明值：通道里
+                    // 没有长度可量，`Content-Length` 与进度分母都得靠它。
+                    if uploads.is_none() {
+                        return Err(format!(
+                            "file part `{}` declares a size but the request carries no uploaded bytes",
+                            part.name
+                        ));
+                    }
                     len += size;
                     claimed_uploads = true;
                     segments.push(Segment::Upload { len: size });
+                } else if let Some(raw) = part.base64.as_deref() {
+                    // 旧版本内联的字节：解码成内存字节，长度取解码后的真实字节数。有
+                    // `base64` 的那一行就是文件分片，`value` 本来也不参与发包。
+                    let bytes = decode_base64(raw).map_err(|e| {
+                        format!(
+                            "file part `{}` has inline bytes that are not valid base64: {e}",
+                            part.name
+                        )
+                    })?;
+                    push_bytes(&mut segments, &mut len, bytes);
+                } else {
+                    push_bytes(&mut segments, &mut len, part.value.as_bytes().to_vec());
                 }
-                Some(_) => {
-                    return Err(format!(
-                        "file part `{}` declares a size but the request carries no uploaded bytes",
-                        part.name
-                    ))
-                }
-                None => push_bytes(&mut segments, &mut len, part.value.as_bytes().to_vec()),
-            },
+            }
         }
 
         push_bytes(&mut segments, &mut len, b"\r\n".to_vec());
@@ -481,6 +509,12 @@ fn assemble_inner(
             uploads,
         },
     })
+}
+
+/// base64 串 → 字节。标准字母表，与历史里存二进制响应体那一处（`db::response_history`）同一套。
+fn decode_base64(raw: &str) -> Result<Vec<u8>, base64::DecodeError> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.decode(raw.as_bytes())
 }
 
 /// 一个文件的字节数。目录与不存在的路径都算错：前者读不出内容，后者是用户的文件被移走了。

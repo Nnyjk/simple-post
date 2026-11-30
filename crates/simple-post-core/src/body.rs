@@ -129,9 +129,9 @@ fn resolve_multipart_body(content: &str, vars: &HashMap<String, String>) -> Reso
         // 还会让一个含 `{{` 的目录名被当成变量。
         // 分片名也不模板化——它与文件名一起描述「哪个文件」，不是用户填的值。
         //
-        // 判据与 `multipart::is_file_part` 同一条：非空路径，或声明了字节数（浏览器上传）。
-        // `path: ""` 且没有 `size` 的分片在执行层发的是文本，这里就必须照文本模板化，
-        // 否则 `value` 里的变量会原样发出去。
+        // 判据与 `multipart::is_file_part` 同一条：非空路径、声明了字节数（浏览器上传），或
+        // 内联了旧版 base64 字节。三样都没有的分片在执行层发的是文本，这里就必须照文本
+        // 模板化，否则 `value` 里的变量会原样发出去。
         if crate::multipart::is_file_part(part) {
             continue;
         }
@@ -223,7 +223,7 @@ pub fn serialize_form_fields(fields: &[FormField]) -> String {
 
 /// `multipart` 模式的内容 → 分片。
 ///
-/// **解析不出来时给空数组**，不报错——与渲染进程侧 `src/lib/multipart.ts` 的
+/// **解析不出来时给空数组**，不报错——与渲染进程侧 `src/lib/body/index.ts` 的
 /// `parseMultipartParts` 同一条规则。任一分片的字段类型不对就整份作废。
 pub fn parse_multipart_parts(content: &str) -> Vec<MultipartPart> {
     serde_json::from_str::<Vec<MultipartPart>>(content).unwrap_or_default()

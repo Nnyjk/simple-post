@@ -85,7 +85,7 @@ export function ModuleBaseUrlSection({ moduleId }: { moduleId: string }) {
         </EmptyHint>
       ) : (
         activeEnv && (
-          <div className="overflow-hidden rounded-lg border border-border/70 bg-card/40 shadow-[0_1px_0_0_rgba(255,255,255,0.02)_inset]">
+          <div className="panel-inset overflow-hidden">
             <GroupHeader
               icon={<Globe className="h-3.5 w-3.5" />}
               title="模块地址"

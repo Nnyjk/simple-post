@@ -55,20 +55,13 @@ pub struct ProjectPatch {
     /// `deny_unknown_fields`，故它必须认得项目自己的每一个字段名，否则这条往返从一个 400
     /// 开始。这几个字段只被**接受**，不被写入：身份由路径里的 id 决定，创建与更新时间由
     /// 写路径自己盖。用 `skip_serializing`（而非 `skip_serializing_if`）是因为它们不指向
-    /// 任何可写列，不该让 [`ProjectPatch::is_empty`] 读起来像「有东西要写」。
+    /// 任何可写列，序列化出来不该像一个「要写入的字段」。
     #[serde(default, skip_serializing)]
     pub id: Option<String>,
     #[serde(default, skip_serializing)]
     pub created_at: Option<i64>,
     #[serde(default, skip_serializing)]
     pub updated_at: Option<i64>,
-}
-
-impl ProjectPatch {
-    /// 尚无写路径调用；存在是为了让下一个调用方不必自己手写字段表。见 [`serialises_to_empty_object`]。
-    pub fn is_empty(&self) -> bool {
-        serialises_to_empty_object(self)
-    }
 }
 
 // environment
@@ -201,7 +194,9 @@ pub struct EnvironmentPatch {
 }
 
 impl EnvironmentPatch {
-    /// 尚无写路径调用；存在是为了让下一个调用方不必自己手写字段表。见 [`serialises_to_empty_object`]。
+    /// 调用方是 `spec::upsert::resolve::resolve_environment_of`：规格没点名 `variables` /
+    /// `disabled_variables` 时，空补丁跳过那次 `environments::update`。见
+    /// [`serialises_to_empty_object`]。
     pub fn is_empty(&self) -> bool {
         serialises_to_empty_object(self)
     }

@@ -1,8 +1,8 @@
 /**
  * 带进度的发送：`http_request_progress` / `POST /api/http/send-progress` 的两套分发。
  *
- * 两种形态都先流式推若干 `progress` 帧，最后是 `done`（信封与 `/api/http/send` 相同）或
- * `error`。桌面走 Tauri `Channel`，Web 走 `fetch` + `ReadableStream`——`webInvokeCmd` 只会
+ * Web SSE 以 `done`/`error` 收尾；桌面只推 `progress`，终局是 invoke 的返回值或异常。
+ * 桌面走 Tauri `Channel`，Web 走 `fetch` + `ReadableStream`——`webInvokeCmd` 只会
  * 解析整段 JSON，读不了流。
  *
  * 这里**不**重试、不吞错：失败一律 reject，由 `http.ts::invokeAndMap` 折成

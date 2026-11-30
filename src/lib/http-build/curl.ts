@@ -44,13 +44,17 @@ function formFilePath(path: string): string {
  * 浏览器上传的分片（没有路径，只有字节数与文件名）写成 `-F 名字=@文件名`：那条命令要在
  * 选中文件的目录里跑，把文件名换成自己那份即可——原文照抄别的路径就是另一份字节。
  *
+ * 旧格式内联 `base64` 的分片同样写成 `-F 名字=@文件名`，只是那几个字节没法在命令行里复现：
+ * 执行层解码后发出，`@` 后面只是占位（见 `INLINE_BYTES_NOTE`）。
+ *
  * 文本分片用 `--form-string`：`-F` 会把以 `@` 或 `<` 开头的值当成文件名读，而这里要发的
  * 是字面值。分片名里的 CR/LF 整个去掉——它与 `core::multipart` 的分片头转义同一条规则。
  */
 function multipartField(part: MultipartPart): string {
   const name = part.name.replace(/[\r\n]/g, '');
   const path = part.path ?? '';
-  if (path === '' && part.size === undefined) {
+  // 判据与 `isFilePart` 同一条：没有路径、没有声明字节数、也没有旧格式内联的 base64，才是文本分片。
+  if (path === '' && part.size === undefined && part.base64 === undefined) {
     return `  --form-string ${shellQuote(`${name}=${part.value}`)}`;
   }
 
@@ -64,8 +68,8 @@ function multipartField(part: MultipartPart): string {
 }
 
 /**
- * binary 模式的文件路径。内容读不出文件描述时返回 `null`：那时请求体本来就是空的，
- * cURL 里也不该出现一条指向不存在文件的 `--data-binary`。
+ * binary 模式的文件路径。内容读不出文件描述、或浏览器上传（`path` 为空）时返回 `null`：
+ * 前者请求体本来就是空的，后者由调用方用 `@文件名` 加 `browserUploadNote` 占位。
  */
 function binaryPath(body: string): string | null {
   const file: BodyFile | null = parseBodyFile(body);
@@ -82,8 +86,8 @@ function binaryPath(body: string): string | null {
  * `Authorization` 的有序线上列表。
  *
  * **文件按路径引用，不把字节塞进命令行**：`binary` 用 `--data-binary @路径`，`multipart` 的
- * 文件分片用 `-F 名字=@路径`。cURL 自己读盘，故这条命令复现的就是线上那一份字节，而命令
- * 本身不会随文件变大。
+ * 文件分片用 `-F 名字=@路径`。本地有路径时 cURL 自己读盘，复现线上字节且命令不随文件变大；
+ * 浏览器上传（`path` 为空）只是 `@文件名` 加 `browserUploadNote` 的近似预览，不保证复现原字节。
  *
  * `multipart` 的 Content-Type 不在这里出现：boundary 由 cURL 自己生成，用户写过的 Content-Type
  * 在执行层会被装配时生成的那条替换，故 `-H 'Content-Type: …'` 只会让命令与真实请求不一致。
@@ -99,12 +103,17 @@ export function preparedToCurl(prepared: PreparedRequest): string {
 
   if (prepared.bodyMode === 'multipart') {
     let browserUpload = false;
+    let inlineBytes = false;
     for (const part of parseMultipartParts(prepared.body ?? '')) {
       if (!part.enabled) continue;
-      if ((part.path ?? '') === '' && part.size !== undefined) browserUpload = true;
+      if ((part.path ?? '') === '') {
+        if (part.size !== undefined) browserUpload = true;
+        else if (part.base64 !== undefined) inlineBytes = true;
+      }
       lines.push(multipartField(part));
     }
     if (browserUpload) lines.push(browserUploadNote());
+    if (inlineBytes) lines.push(INLINE_BYTES_NOTE);
     return lines.join(' \\\n');
   }
 
@@ -112,9 +121,10 @@ export function preparedToCurl(prepared: PreparedRequest): string {
     const file = parseBodyFile(prepared.body ?? '');
     const path = binaryPath(prepared.body ?? '');
     if (path !== null) lines.push(`  --data-binary @${shellQuote(path)}`);
-    else if (file && file.name !== '') {
-      lines.push(`  --data-binary @${shellQuote(file.name)}`);
-      lines.push(browserUploadNote());
+    else if (file && (file.name !== '' || file.base64 !== undefined)) {
+      // 内联字节没有本机文件可指：`@` 后面借用分片自己的文件名做个占位。
+      lines.push(`  --data-binary @${shellQuote(file.name || 'file')}`);
+      lines.push(file.base64 !== undefined ? INLINE_BYTES_NOTE : browserUploadNote());
     }
     return lines.join(' \\\n');
   }
@@ -126,11 +136,21 @@ export function preparedToCurl(prepared: PreparedRequest): string {
 /**
  * 浏览器上传的分片在这条命令里是占位：`@` 后面只是文件名，命令要在那个文件所在的目录里跑。
  *
- * 单独占一行、前面没有续行反斜杠，故它是命令之后的一句说明，而不是被拼进命令的注释。
+ * 它是一条 shell 注释：`join(' \\\n')` 给前一行结尾补的续行反斜杠把它接进同一条逻辑行，`#`
+ * 仍处在词首，故它只是说明，不会被当成 curl 的参数。
  */
 function browserUploadNote(): string {
   return '# 上传的分片来自浏览器选中的文件：在它所在目录运行，或把 @ 后面的文件名换成你本机那份';
 }
+
+/**
+ * 旧格式内联字节在这条命令里也只是占位：真实字节由执行层从 `base64` 解码后发出。
+ *
+ * 与 `browserUploadNote()` 同一条形状——一个 `#` 打头的说明行，`@` 后面那个文件名在这条命令里
+ * 读不到任何东西。
+ */
+const INLINE_BYTES_NOTE =
+  '# 这条的字节是旧格式内联在请求体里的：执行层解码后发出，@ 后面的文件名只是占位';
 
 /**
  * 为同一请求生成可粘贴的 cURL 命令。`prepareRequest` → `preparedToCurl` 之上的薄适配器，

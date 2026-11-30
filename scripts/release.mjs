@@ -5,22 +5,23 @@
  * 一条命令完成一次发版：
  *
  *   升版本号（四处同步 + 两个锁文件）→ 分支 + PR + rebase merge → 注解标签
- *   →（`--publish`）等 release.yml **全部作业**成功 → 填发布说明 → 取消草案
+ *   → 等 release.yml **全部作业**成功 → 按提交前缀分组，把说明写进草案正文
+ *   →（`--publish`）取消草案，真正发出去
  *
  * Usage:
  *   npm run release                      # 默认 patch：只累加最后一位（0.1.39 → 0.1.40）
  *   npm run release -- patch --dry-run   # 只打印计划与发布说明，一个字节都不写
- *   npm run release -- patch --publish   # 等流水线成功并取消草案（真正发出去）
- *   npm run release -- --notes v0.1.40   # 流水线成功之后单独一步：按标签生成说明、合并进草案正文、写成 md
+ *   npm run release -- patch --publish   # 填好说明并取消草案（真正发出去）
+ *   npm run release -- --notes v0.1.40   # 补救：脚本中断时按标签重新生成说明并写回草案
  *   npm run release -- 0.1.42            # 逃生口：显式版本，修打错的标签
  *
- * `--notes` 与 `--dry-run` / `--publish` 互斥：它不跑发版，只读 `gh` 并写一个 md 文件。
+ * `--notes` 与 `--dry-run` / `--publish` 互斥：它不跑发版，只按标签改草案正文。
  * 三个 flag 都必须写在 `--` 之后才透传（npm 会把它们当自己的配置吃掉），见 `argvWithNpmConfig`。
  *
  * 版本规则：长期停在 `0.1.x`，只累加最后一位且没有上限（`0.1.99` → `0.1.100` 是正常
  * 一步）；没有 `minor` / `major` 这两档，`scripts/release-core.mjs` 会把它们当场拒掉。
  *
- * 为什么 `--publish` 要等 `fix-updater-json`：`release.yml` 的三个矩阵作业用
+ * 为什么主流程要等 `fix-updater-json`：`release.yml` 的三个矩阵作业用
  * `releaseDraft: true` 出包，tauri-action 会把 `latest.json` 的 `platforms.*.url`
  * 写成 `https://api.github.com/repos/<owner>/<repo>/releases/assets/<id>`。那个端点是
  * API 端点、要求 `User-Agent`，而 `tauri-plugin-updater` 用的 reqwest 默认不发，
@@ -109,10 +110,9 @@ const USAGE = `用法：npm run release -- [patch|<x.y.z>] [--dry-run] [--publis
   显式 x.y.z 是逃生口（修打错的标签），必须大于当前版本，不是日常路径。
 
   --dry-run       只打印计划与生成的发布说明，不建分支、不提交、不打标签、不调 gh 写命令
-  --publish       标签推送后等 release.yml 全部作业成功，填好说明并取消草案
-  --notes <tag>   事后单独收尾：按标签生成说明、合并进草案正文、写成 release-notes-<版本>.md，
-                  再打印 gh release edit 命令。只读 gh + 写这一个文件，不动 git。
-                  不是发版路径：流水线成功后单独跑（与 --dry-run / --publish 互斥）`;
+  --publish       填好说明后连草案一起取消（默认只填，草案留给人核对）
+  --notes <tag>   补救：脚本中断或草案没填时，按标签重新生成说明并写回草案正文。
+                  只读 gh + 改这一份正文，不动 git（与 --dry-run / --publish 互斥）`;
 
 // ── 日志 ───────────────────────────────────────────────────────────────────
 
@@ -179,7 +179,7 @@ function exec(cmd, args, { capture = false, timeoutMs = 0, quiet = false } = {})
  *
  * 这类调用问的是「这个 ref 在不在」而不是「它指向什么」，非 capture 模式下
  * `git rev-parse --verify` 会把 sha 直接写到脚本 stdout，混进人用来核对的
- * dry-run 计划与 `--notes` 打出来的可复制命令里。`quiet` 同时吞掉 stderr ——
+ * dry-run 计划里。`quiet` 同时吞掉 stderr ——
  * 探针失败时那是 `fatal: Needed a single revision` 这类预期噪声。
  */
 const probe = (cmd, args) => exec(cmd, args, { capture: true, quiet: true }).ok;
@@ -276,7 +276,7 @@ function parseArgs(argv) {
     else positional.push(arg);
   }
   if (out.notes !== null && (out.dryRun || out.publish)) {
-    // `--notes` 是事后的独立一步（只读 + 写一个 md），与「跑一次发版」互斥。
+    // `--notes` 是事后的补救一步（只读 gh + 改草案正文），与「跑一次发版」互斥。
     throw new Error('--notes 不能和 --dry-run / --publish 一起用');
   }
   if (out.notes !== null && positional.length > 0) {
@@ -660,7 +660,7 @@ async function awaitWorkflow(tag, sha) {
       `release.yml 没有全部成功：${finished.conclusion ?? '未知'}${
         names.length > 0 ? `\n  失败的作业：${names.join('、')}` : ''
       }`,
-      '本次不公布草案。修好问题后按 AGENTS.md 的发版段落人工收尾',
+      '标签已推送，草案不会公布。修好流水线后用 npm run release -- --notes <tag> 补填说明',
     );
   }
 
@@ -725,8 +725,13 @@ async function publishRelease(tag, titles, next, { publish }) {
     rmSync(dir, { recursive: true, force: true });
   }
 
-  log(publish ? `已公布 ${tag}` : `草案 ${tag} 的说明已填好（仍是草案）`);
-  if (publish && url.length > 0) log(`发布页：${url}`);
+  if (publish) {
+    log(`已公布 ${tag}`);
+    if (url.length > 0) log(`发布页：${url}`);
+  } else {
+    log(`草案 ${tag} 的说明已填好（仍是草案）`);
+    log(`核对后执行 gh release edit ${tag} --draft=false 公布`);
+  }
 }
 
 /**
@@ -753,11 +758,10 @@ function previousTag(version) {
 }
 
 /**
- * 事后收尾（`--notes <tag>`）：按标签生成说明、合并进草案正文、写成文件。
+ * 补救（`--notes <tag>`）：按标签重新生成说明并写回草案正文。
  *
- * 这是**流水线成功之后**的独立一步，不碰 git（只读 `gh` + 写一个 md 文件）。之所以不在
- * 发版主流程里做：草案要等 tauri-action 上传时才创建（20–40 分钟），主流程里 poll 只会把
- * 「流水线刚开始」误报成失败。
+ * 正常发版由主流程自己做这件事；这条路径给「脚本在流水线跑完前中断」与
+ * 「草案说明没填上」兜底。它不碰 git（只读 `gh` + 改这一份正文）。
  *
  * 合并必须走 `draftNotes`：直接把 `renderReleaseNotes` 交给 `--notes-file` 会把 `release.yml`
  * 写进草案的安装说明与容器镜像段落整段冲掉。
@@ -773,15 +777,17 @@ async function writeMergedNotes(tag) {
   const titles = readTitles(`${prevTag}..${tag}`);
   const { notes } = await draftNotes(tag, titles, version);
 
-  const file = join(ROOT, `release-notes-${version}.md`);
-  writeFileSync(file, notes);
+  const dir = mkdtempSync(join(tmpdir(), 'simple-post-release-'));
+  const file = join(dir, 'notes.md');
+  try {
+    writeFileSync(file, notes);
+    must('gh', ['release', 'edit', tag, '--notes-file', file], { capture: true });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 
-  log(`上一个标签 ${prevTag}；草案 ${tag} 的正文已合并好并写到：`);
-  console.log(`  ${file}`);
-  console.log(
-    '\n（草案里的安装说明与容器镜像段落都在里面；核对后执行下面这条，然后删掉这个文件）\n',
-  );
-  console.log(`  gh release edit ${tag} --notes-file "${file}" --draft=false`);
+  log(`上一个标签 ${prevTag}；${tag} 的说明已写回正文（仍是草案）`);
+  log(`核对后用 gh release edit ${tag} --draft=false 公布`);
 }
 
 // ── dry-run ────────────────────────────────────────────────────────────────
@@ -805,19 +811,12 @@ function printPlan({ current, next, bump, branch, tag, prevTag, publish }) {
     `git tag -a ${tag} <合并后的提交> -m "Simple Post ${tag}"`,
     `git push origin ${tag}`,
   ];
-  if (publish) {
-    steps.push(
-      'gh run list --workflow=release.yml --json databaseId,headBranch,headSha,status,conclusion',
-      'gh run view <id> --json status,conclusion,jobs   # 等到 completed 且全部作业 success',
-      `gh release view ${tag} --json isDraft,body,url  # 等到草案存在`,
-      `gh release edit ${tag} --notes-file <tmp> --draft=false`,
-    );
-  } else {
-    steps.push(
-      'gh run list --workflow=release.yml --limit 5   # 等到整轮（含 fix-updater-json）成功',
-      `npm run release -- --notes ${tag}  # 事后生成说明，并打印 gh release edit … --draft=false`,
-    );
-  }
+  steps.push(
+    'gh run list --workflow=release.yml --json databaseId,headBranch,headSha,status,conclusion',
+    'gh run view <id> --json status,conclusion,jobs   # 等到 completed 且全部作业 success',
+    `gh release view ${tag} --json isDraft,body,url  # 等到草案存在`,
+    `gh release edit ${tag} --notes-file <tmp>${publish ? ' --draft=false' : ''}`,
+  );
 
   const label = bump === 'patch' ? 'patch（末位 +1）' : `显式版本 ${bump}（逃生口）`;
   log(`当前 ${current} → 目标 ${next}（${label}）`);
@@ -851,7 +850,7 @@ async function main() {
     return;
   }
 
-  // `--notes` 是流水线成功之后单独跑的一步：只读 `gh` + 写一个 md，不做任何 git 写操作，
+  // `--notes` 是补救路径：只读 `gh` + 改草案正文，不做任何 git 写操作，
   // 也不读当前版本号（那时工作区里的版本号已经是新版了）。
   if (args.notes) {
     await writeMergedNotes(args.notes);
@@ -911,25 +910,14 @@ async function main() {
 
   const { tag: pushedTag } = tagRelease(next);
 
-  if (args.publish) {
-    await awaitWorkflow(
-      pushedTag,
-      must('git', ['rev-parse', pushedTag], { capture: true }).stdout.trim(),
-    );
-    const releasedTitles = readTitles(`${prevTag}..${pushedTag}`);
-    await publishRelease(pushedTag, releasedTitles, next, { publish: true });
-    return;
-  }
-
-  // 这里**只打印**，不等草案：草案是 tauri-action 上传时才创建的（20–40 分钟），此刻 poll
-  // 只会把「流水线刚开始」误报成失败。收尾是之后单独的一步（`--notes <tag>`）。
-  console.log('');
-  log(`${pushedTag} 已推送，release.yml 正在构建。`);
-  log('草案不会自己公开。等这一轮**全部作业**成功 —— 特别是后置的 fix-updater-json，');
-  log('它把 latest.json 的资产地址改成公开下载地址；在它之前公布，应用内更新会拿到 403。');
-  console.log('  gh run list --workflow=release.yml --limit 5');
-  console.log('\n成功之后，按标签生成说明（合并了草案里的安装说明）并公布：');
-  console.log(`  npm run release -- --notes ${pushedTag}`);
+  // 说明要等草案存在才写得进去，而草案是 tauri-action 上传矩阵产物时才创建的。
+  // 故先等整轮成功（含 fix-updater-json），再合并正文 —— 反过来只会 poll 到「流水线刚开始」。
+  await awaitWorkflow(
+    pushedTag,
+    must('git', ['rev-parse', pushedTag], { capture: true }).stdout.trim(),
+  );
+  const releasedTitles = readTitles(`${prevTag}..${pushedTag}`);
+  await publishRelease(pushedTag, releasedTitles, next, { publish: args.publish });
 }
 
 main().catch((err) => {

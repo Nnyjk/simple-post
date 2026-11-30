@@ -1,6 +1,7 @@
 // patch 结构体的三态：缺席 = 不碰该列，`null` = 清空，取值 = 写入。
 
 use super::*;
+use crate::domain::util::serialises_to_empty_object;
 use serde_json::json;
 use std::collections::HashMap;
 
@@ -176,7 +177,10 @@ fn a_patch_carrying_only_the_resource_identity_is_still_empty() {
         "updatedAt": 22
     }))
     .unwrap();
-    assert!(p.is_empty(), "ProjectPatch 的身份字段不构成一次写入");
+    assert!(
+        serialises_to_empty_object(&p),
+        "ProjectPatch 的身份字段不构成一次写入"
+    );
     let e: EnvironmentPatch = serde_json::from_value(json!({
         "id": "e1",
         "projectId": "p1",
@@ -192,7 +196,7 @@ fn a_patch_carrying_only_the_resource_identity_is_still_empty() {
     }))
     .unwrap();
     assert!(
-        v.is_empty(),
+        serialises_to_empty_object(&v),
         "DynamicVariablePatch 的身份字段不构成一次写入（sourceEndpointName 是联查出来的显示名，不是列）"
     );
     let s: NodeScriptsPatch = serde_json::from_value(json!({ "nodeId": "n1" })).unwrap();
@@ -203,11 +207,11 @@ fn a_patch_carrying_only_the_resource_identity_is_still_empty() {
 fn a_default_patch_is_empty() {
     assert!(ResourceNodePatch::default().is_empty());
     assert!(EndpointDetailPatch::default().is_empty());
-    assert!(ProjectPatch::default().is_empty());
+    assert!(serialises_to_empty_object(&ProjectPatch::default()));
     assert!(EnvironmentPatch::default().is_empty());
     // 后两个的每个字段原先都缺 `skip_serializing_if`，默认值会序列化成 `"x": null`，
     // 于是 `is_empty` 对一份什么都没改的补丁恒为 false——本次一并补上。
-    assert!(DynamicVariablePatch::default().is_empty());
+    assert!(serialises_to_empty_object(&DynamicVariablePatch::default()));
     assert!(NodeScriptsPatch::default().is_empty());
 }
 
@@ -302,17 +306,17 @@ fn every_patch_field_alone_makes_the_patch_non_empty() {
         name: Some("n".into()),
         ..Default::default()
     };
-    assert!(!p.is_empty(), "ProjectPatch::name");
+    assert!(!serialises_to_empty_object(&p), "ProjectPatch::name");
     let p = ProjectPatch {
         description: Some(Some("d".into())),
         ..Default::default()
     };
-    assert!(!p.is_empty(), "ProjectPatch::description");
+    assert!(!serialises_to_empty_object(&p), "ProjectPatch::description");
     let p = ProjectPatch {
         color: Some("#fff".into()),
         ..Default::default()
     };
-    assert!(!p.is_empty(), "ProjectPatch::color");
+    assert!(!serialises_to_empty_object(&p), "ProjectPatch::color");
 
     let e = EnvironmentPatch {
         name: Some("n".into()),
@@ -344,18 +348,24 @@ fn every_patch_field_alone_makes_the_patch_non_empty() {
         project_id: Some("p1".into()),
         ..Default::default()
     };
-    assert!(!v.is_empty(), "DynamicVariablePatch::project_id");
+    assert!(
+        !serialises_to_empty_object(&v),
+        "DynamicVariablePatch::project_id"
+    );
     let v = DynamicVariablePatch {
         ttl_seconds: Some(5),
         ..Default::default()
     };
-    assert!(!v.is_empty(), "DynamicVariablePatch::ttl_seconds");
+    assert!(
+        !serialises_to_empty_object(&v),
+        "DynamicVariablePatch::ttl_seconds"
+    );
     let v = DynamicVariablePatch {
         source_endpoint_id: Some(None),
         ..Default::default()
     };
     assert!(
-        !v.is_empty(),
+        !serialises_to_empty_object(&v),
         "DynamicVariablePatch::source_endpoint_id（清空数据源是一次写入）"
     );
 
@@ -435,7 +445,7 @@ fn a_project_environment_variable_and_scripts_read_back_can_be_written_back_as_a
     assert_eq!(patch.name.as_deref(), Some("站点"));
     assert_eq!(patch.color.as_deref(), Some("#0f0"));
     assert_eq!(patch.id.as_deref(), Some("p1"), "id 被认得");
-    assert!(!patch.is_empty(), "name 是真实的写入目标");
+    assert!(!serialises_to_empty_object(&patch), "name 是真实的写入目标");
 
     let env = Environment {
         id: "e1".into(),
@@ -487,7 +497,10 @@ fn a_project_environment_variable_and_scripts_read_back_can_be_written_back_as_a
     assert_eq!(patch.extract_path.as_deref(), Some("$.data"));
     assert_eq!(patch.source_endpoint_name.as_deref(), Some("站点清单"));
     assert_eq!(patch.value_mode, Some(ValueMode::Auto));
-    assert!(!patch.is_empty(), "extractPath 是真实的写入目标");
+    assert!(
+        !serialises_to_empty_object(&patch),
+        "extractPath 是真实的写入目标"
+    );
 
     let scripts = NodeScripts {
         node_id: "n1".into(),

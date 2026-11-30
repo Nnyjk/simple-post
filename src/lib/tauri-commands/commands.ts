@@ -38,7 +38,6 @@ export const COMMANDS = {
   nodeScriptsUpdate: 'node_scripts_update',
   /** 模块与集合上的默认 Header / 鉴权，以及它们关掉的上级条目。 */
   nodeDefaultsList: 'node_defaults_list',
-  nodeDefaultsGet: 'node_defaults_get',
   nodeDefaultsUpdate: 'node_defaults_update',
 
   // ----- environments -----

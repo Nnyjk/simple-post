@@ -140,10 +140,10 @@ fn rewrite_root_absolute(text: &str, prefix: &str) -> Vec<String> {
     while i < text.len() {
         // 找 `src="` / `href="` 属性的开头。
         let rest = &text[i..];
-        let (attr_len, quote_len) = if rest.starts_with("src=\"") {
-            (4usize, 5usize)
+        let quote_len = if rest.starts_with("src=\"") {
+            5usize
         } else if rest.starts_with("href=\"") {
-            (5, 6)
+            6
         } else {
             // 不是属性开头：复制一个字符再重扫。按 `char` 而非字节推进，多字节内容才不被截断。
             let ch = rest.chars().next().expect("non-empty slice");
@@ -151,7 +151,6 @@ fn rewrite_root_absolute(text: &str, prefix: &str) -> Vec<String> {
             i += ch.len_utf8();
             continue;
         };
-        let _ = attr_len;
 
         // 值紧跟引号之后。
         let value_start = i + quote_len;
