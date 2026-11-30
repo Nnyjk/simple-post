@@ -67,6 +67,8 @@ export function WorkspaceTabs() {
   const activeTabId = useAppStore((s) => s.activeTabId);
   const dirtyTabIds = useAppStore((s) => s.dirtyTabIds);
   const setActiveTab = useAppStore((s) => s.setActiveTab);
+  const duplicateEndpoint = useAppStore((s) => s.duplicateEndpoint);
+  const setActiveEndpoint = useAppStore((s) => s.setActiveEndpoint);
   const requestCloseTab = useAppStore((s) => s.requestCloseTab);
   const requestCloseOthers = useAppStore((s) => s.requestCloseOthers);
   const requestCloseLeft = useAppStore((s) => s.requestCloseLeft);
@@ -758,6 +760,12 @@ export function WorkspaceTabs() {
           openTabs={openTabs}
           dirtyTabIds={dirtyTabIds}
           onClose={() => setMenu(null)}
+          onDuplicate={(id) => {
+            // 与树里的「复制」同一条动作：乐观造行 + 后台写库，成功后激活副本的标签。
+            const newId = duplicateEndpoint(id);
+            if (newId) setActiveEndpoint(newId);
+            setMenu(null);
+          }}
           onCloseTab={(id) => {
             requestCloseTab(id);
             setMenu(null);
