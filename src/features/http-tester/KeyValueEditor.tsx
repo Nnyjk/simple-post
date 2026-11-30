@@ -35,6 +35,15 @@ interface Props {
   varEntries?: VarEntry[];
   /** 当前环境名，显示在候选浮层的标题上。 */
   envName?: string;
+  /**
+   * 只读展示：键 / 值 / 说明不可编辑，也不出现添加与删除按钮。勾选框仍可点 —— 继承来的
+   * 行正是靠它决定这一条参不参与这次请求。
+   */
+  readOnly?: boolean;
+  /**
+   * 这些 id 的勾选框也不可点。只读展示上层停用掉的行时用它：在接口这个位置上改不回来。
+   */
+  toggleDisabled?: ReadonlySet<string>;
 }
 
 // 单一共享 id —— `<datalist>` 的关联靠文档级 id，故无论行数多少都只需输出一个列表元素。
@@ -48,6 +57,8 @@ export function KeyValueEditor({
   keySuggestions,
   varEntries,
   envName,
+  readOnly = false,
+  toggleDisabled,
 }: Props) {
   // 改一行：整表里按 id 换掉那一行，其余行原样留下。
   const update = (id: string, patch: Partial<KeyValue>) => {
@@ -83,14 +94,18 @@ export function KeyValueEditor({
               keyPlaceholder={keyPlaceholder}
               valuePlaceholder={valuePlaceholder}
               hasSuggestions={hasSuggestions}
+              readOnly={readOnly}
+              toggleDisabled={toggleDisabled?.has(it.id) ?? false}
             />
           ))}
         </tbody>
       </table>
-      <Button variant="outline" size="sm" onClick={add} className="mt-2 gap-1.5 text-xs">
-        <Plus className="h-3.5 w-3.5" />
-        添加
-      </Button>
+      {!readOnly && (
+        <Button variant="outline" size="sm" onClick={add} className="mt-2 gap-1.5 text-xs">
+          <Plus className="h-3.5 w-3.5" />
+          添加
+        </Button>
+      )}
 
       {/* datalist 放在同一容器的底部；任何输入框用 `list=` 引用它时，浏览器按 id 找到它。
           每条的 description 既作为选项的 title（Chrome / Firefox 的 tooltip），也作为不渲染
@@ -124,6 +139,8 @@ function KeyValueRow({
   keyPlaceholder,
   valuePlaceholder,
   hasSuggestions,
+  readOnly,
+  toggleDisabled,
 }: {
   /** 这一行的数据。 */
   item: KeyValue;
@@ -138,6 +155,9 @@ function KeyValueRow({
   keyPlaceholder: string;
   valuePlaceholder: string;
   hasSuggestions: boolean;
+  readOnly: boolean;
+  /** 这一行的勾选框不可点。 */
+  toggleDisabled: boolean;
 }) {
   // 删这一行：整表按 id 过滤出新的表。
   const remove = () => onChange(items.filter((it) => it.id !== item.id));
@@ -149,6 +169,7 @@ function KeyValueRow({
           type="checkbox"
           checked={item.enabled}
           onChange={(e) => onUpdate(item.id, { enabled: e.target.checked })}
+          disabled={toggleDisabled}
           className="h-3.5 w-3.5 cursor-pointer accent-primary"
         />
       </td>
@@ -159,6 +180,7 @@ function KeyValueRow({
           placeholder={keyPlaceholder}
           list={hasSuggestions ? SUGGESTIONS_DATALIST_ID : undefined}
           autoComplete="off"
+          disabled={readOnly}
           className="h-7 font-mono text-xs"
         />
       </td>
@@ -170,6 +192,7 @@ function KeyValueRow({
             entries={varEntries}
             envName={envName}
             placeholder={valuePlaceholder}
+            disabled={readOnly}
             className="h-7 font-mono text-xs"
           />
         ) : (
@@ -177,6 +200,7 @@ function KeyValueRow({
             value={item.value}
             onChange={(e) => onUpdate(item.id, { value: e.target.value })}
             placeholder={valuePlaceholder}
+            disabled={readOnly}
             className="h-7 font-mono text-xs"
           />
         )}
@@ -186,18 +210,21 @@ function KeyValueRow({
           value={item.description ?? ''}
           onChange={(e) => onUpdate(item.id, { description: e.target.value })}
           placeholder="可选"
+          disabled={readOnly}
           className="h-7 text-xs"
         />
       </td>
       <td className="px-1 py-1 text-right">
-        <Button
-          variant="ghost"
-          size="icon"
-          className="h-6 w-6 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100"
-          onClick={remove}
-        >
-          <Trash2 className="h-3 w-3 text-muted-foreground" />
-        </Button>
+        {!readOnly && (
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-6 w-6 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100"
+            onClick={remove}
+          >
+            <Trash2 className="h-3 w-3 text-muted-foreground" />
+          </Button>
+        )}
       </td>
     </tr>
   );

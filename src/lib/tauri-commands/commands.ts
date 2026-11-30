@@ -36,6 +36,10 @@ export const COMMANDS = {
   // 同一行配置里），这一对只管 collection。
   nodeScriptsGet: 'node_scripts_get',
   nodeScriptsUpdate: 'node_scripts_update',
+  /** 模块与集合上的默认 Header / 鉴权，以及它们关掉的上级条目。 */
+  nodeDefaultsList: 'node_defaults_list',
+  nodeDefaultsGet: 'node_defaults_get',
+  nodeDefaultsUpdate: 'node_defaults_update',
 
   // ----- environments -----
   environmentsList: 'environments_list',

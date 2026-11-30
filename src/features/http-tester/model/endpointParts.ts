@@ -6,6 +6,7 @@
  * 推导出的要素与「组装请求」分成两段，原因是动态变量的值要在**替换之前**才拿到。
  */
 import { enabledVars, resolveEndpointBaseUrl, type ResolvedBaseUrl } from '@/lib/url';
+import { effectiveAuth, effectiveHeaders, type DefaultsNode } from '@/lib/inherit';
 import type { PreparedRequest } from '@/lib/http-build';
 import type { EndpointDetail, Environment, EnvSnapshot, HttpMethod } from '@/types/domain';
 import type { EndpointDraft } from '@/stores/store-types';
@@ -33,8 +34,13 @@ export interface EndpointRequestParts {
    * 要显示的是这一格。
    */
   moduleBaseUrl: string | null;
-  /** 有效请求：已存的 detail 叠上草稿。 */
+  /** 有效请求：已存的 detail 叠上草稿。**只有这个接口自己那份**——编辑器写它。 */
   effective: EffectiveRequest;
+  /**
+   * 线上真正要发出去的那份 Header 与鉴权：`effective` 那两份并进继承来的条目之后的结果。
+   * 发送、cURL 预览与动态变量扫描都读它；`effective` 留给编辑器与界面渲染自己的行。
+   */
+  wire: Pick<EffectiveRequest, 'headers' | 'auth'>;
   /** 解析用的环境。 */
   env: Environment | undefined;
   /** 脚本看得见的环境快照。没有环境时是 `undefined`。 */
@@ -55,6 +61,15 @@ export interface EndpointRequestPartsInput {
   moduleId: string | null;
   /** 当前项目里已启用且仍存在的动态变量名。 */
   enabledDynamicNames: ReadonlySet<string>;
+  /**
+   * 祖先链，外 → 内，**不含**自己。由 `ancestorDefaults` 从树与 `nodeDefaults` 得出。
+   */
+  defaultsChain: readonly DefaultsNode[];
+  /**
+   * 自己那一环的两项：停了哪些上级 Header、是否停用上级鉴权。接口自己的 Header 与鉴权在
+   * `detail` / `draft` 里，不在这里。
+   */
+  selfDefaults: { disabledHeaders: string[]; authInheritDisabled: boolean };
 }
 
 /**
@@ -70,6 +85,21 @@ export function buildEndpointRequestParts(input: EndpointRequestPartsInput): End
     input.endpointEnv,
     input.moduleId,
   );
+  // 整条链 = 祖先 + 自己这一环。自己的 Header / 鉴权取自 effective（草稿优先），
+  // 停用列表取自 selfDefaults。
+  const chain: DefaultsNode[] = [
+    ...input.defaultsChain,
+    {
+      nodeId: input.detail?.nodeId ?? '',
+      name: '',
+      kind: 'endpoint',
+      headers: effective.headers,
+      auth: effective.auth,
+      disabledHeaders: input.selfDefaults.disabledHeaders,
+      authInheritDisabled: input.selfDefaults.authInheritDisabled,
+    },
+  ];
+  const wire = { headers: effectiveHeaders(chain), auth: effectiveAuth(chain) };
   const scriptEnv = input.endpointEnv
     ? { id: input.endpointEnv.id, variables: enabledVars(input.endpointEnv) }
     : undefined;
@@ -79,6 +109,7 @@ export function buildEndpointRequestParts(input: EndpointRequestPartsInput): End
     resolved.baseUrl,
     urlPath,
     effective,
+    wire,
     resolved.rewrites,
   ).filter((name) => input.enabledDynamicNames.has(name));
   return {
@@ -90,6 +121,7 @@ export function buildEndpointRequestParts(input: EndpointRequestPartsInput): End
       ? (input.endpointEnv?.moduleBaseUrls?.[input.moduleId]?.url ?? null)
       : null,
     effective,
+    wire,
     env: input.endpointEnv,
     scriptEnv,
     dynamicNames,
@@ -110,6 +142,7 @@ export function prepareEndpointRequest(
     parts.baseUrl,
     parts.resolved.rewrites,
     parts.effective,
+    parts.wire,
     parts.env,
     dynamicVars,
   );

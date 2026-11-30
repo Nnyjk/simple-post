@@ -193,6 +193,7 @@ function makeContext(environments: readonly Environment[]): {
   const ctx: BatchSendContext = {
     nodes: NODES,
     endpointDetails: { e1: detail('e1'), e2: detail('e2') },
+    nodeDefaults: {},
     environments,
     activeEnvironmentId: ENV_ID,
     activeProjectId: PROJECT_ID,

@@ -14,7 +14,7 @@
  * 了节点能落到哪里。
  */
 import type { StateCreator } from 'zustand';
-import type { ResourceNode, ResourceNodeType, EndpointDetail } from '@/types/domain';
+import type { ResourceNode, ResourceNodeType, EndpointDetail, NodeDefaults } from '@/types/domain';
 import { COMMANDS, invokeCmd } from '@/lib/tauri-commands';
 import { indexByParent } from '@/lib/tree-index';
 import { uid } from '@/lib/utils';
@@ -86,6 +86,18 @@ export interface TreeCrudActions {
   updateEndpointDetail: (
     nodeId: string,
     patch: Partial<Omit<EndpointDetail, 'nodeId'>>,
+  ) => Promise<string | null>;
+
+  /**
+   * 打补丁：改一个节点上的继承配置（这一层的 Header / 鉴权，以及它关掉的上级条目）。
+   *
+   * 与 `updateEndpointDetail` 同一条路径——乐观写入、失败回滚并 resolve 出后端原话。
+   * `null` = 已接受。接口节点的 `headers` / `auth` 会被后端拒掉：它自己的那两份住在
+   * `endpoint_details`。
+   */
+  updateNodeDefaults: (
+    nodeId: string,
+    patch: Partial<Omit<NodeDefaults, 'nodeId'>>,
   ) => Promise<string | null>;
 
   /**
@@ -217,6 +229,35 @@ export const createTreeCrud: StateCreator<AppState, [], [], TreeCrudActions> = (
       // 不走 `invokeWithRollback`：它把错误吞成 `false`，而调用方要的是后端原话。
       console.error('[store] endpoint_detail_update failed', e);
       set((s) => ({ endpointDetails: { ...s.endpointDetails, [nodeId]: prev } }));
+      return rejectionMessage(e);
+    }
+  },
+
+  updateNodeDefaults: async (nodeId, patch) => {
+    // 没有一份现成记录就按全空合并：`nodeDefaults` 里只收配过任何一项的节点。
+    const prev = get().nodeDefaults[nodeId];
+    const base: NodeDefaults = prev ?? {
+      nodeId,
+      headers: [],
+      auth: { kind: 'none' },
+      disabledHeaders: [],
+      authInheritDisabled: false,
+    };
+    const optimistic: NodeDefaults = { ...base, ...patch };
+    set((s) => ({ nodeDefaults: { ...s.nodeDefaults, [nodeId]: optimistic } }));
+    try {
+      await invokeCmd<NodeDefaults>(COMMANDS.nodeDefaultsUpdate, { nodeId, patch });
+      return null;
+    } catch (e) {
+      // 与 `updateEndpointDetail` 同样的理由：调用方要的是后端原话。
+      console.error('[store] node_defaults_update failed', e);
+      set((s) => {
+        if (prev === undefined) {
+          const { [nodeId]: _dropped, ...rest } = s.nodeDefaults;
+          return { nodeDefaults: rest };
+        }
+        return { nodeDefaults: { ...s.nodeDefaults, [nodeId]: prev } };
+      });
       return rejectionMessage(e);
     }
   },

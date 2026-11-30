@@ -31,6 +31,7 @@ mod http;
 // Tauri 侧的薄壳——REST 路由调的是同一批函数。
 mod interchange;
 // 日志导出的两个入口。逻辑在 `crate::log_api`（server crate），这里只是 Tauri 侧的薄壳。
+mod defaults;
 mod logs;
 mod mcp_auto_start;
 mod mcp_capability;
@@ -53,6 +54,7 @@ mod update;
 // （`__cmd__<name>`、`__tauri_command_name_<name>`），而 `generate_handler!` 把
 // `crate::commands::<name>` 改写成对 `crate::commands::__cmd__<name>` 的调用，是经该路径所在模块
 // 解析宏，而非经 crate 根的别名。列条目会把宏留在子模块，E0433 随后而来。
+pub use defaults::*;
 pub use dto::*;
 pub use dynamic_variables::*;
 pub use environments::*;

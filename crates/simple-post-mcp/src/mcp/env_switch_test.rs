@@ -240,3 +240,43 @@ async fn two_calls_in_one_session_can_use_two_different_environments() {
         "不点名的那次走默认环境，与上一次点名无关"
     );
 }
+
+/// 模块上配的 Header 会跟着请求发出去 —— 继承链在**发送路径**上生效，而不只是预览。
+#[tokio::test]
+async fn a_module_level_header_reaches_the_wire() {
+    use simple_post_core::domain::{KeyValue, NodeDefaultsPatch};
+
+    let (dev_api, dev_seen) = stub().await;
+    let st = state();
+    seed(&st, &dev_api, &dev_api);
+
+    simple_post_core::db::with_tx(&st.pool, |c| {
+        simple_post_core::db::nodes::set_defaults(
+            c,
+            "m_switch",
+            NodeDefaultsPatch {
+                headers: Some(vec![KeyValue {
+                    id: "h1".into(),
+                    key: "X-Tenant".into(),
+                    value: "acme".into(),
+                    enabled: true,
+                    description: None,
+                }]),
+                ..Default::default()
+            },
+        )
+    })
+    .unwrap();
+
+    (tool("api_call_endpoint"))(&st, json!({ "endpoint_id": "e_switch" }))
+        .await
+        .expect("call");
+
+    let seen = dev_seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert!(
+        seen[0].to_ascii_lowercase().contains("x-tenant: acme"),
+        "模块上的 Header 要出现在真正发出去的请求里，实收：{}",
+        seen[0]
+    );
+}

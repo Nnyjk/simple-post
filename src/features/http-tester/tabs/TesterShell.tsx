@@ -21,6 +21,7 @@ import type { BaseUrlSelection } from '../BaseUrlPicker';
 import type { KeySuggestion } from '../KeyValueEditor';
 import type { Ancestor } from '../useEndpointContext';
 import type { EffectiveRequest } from '../model/effectiveRequest';
+import type { InheritedAuthRow, InheritedHeaderRow } from '@/lib/inherit';
 import type { TesterTabId } from './tabItems';
 
 /**
@@ -77,6 +78,11 @@ export function TesterShell({
   vars,
   endpointId,
   uploadProgress,
+  inheritedHeaders,
+  inheritedAuth,
+  onToggleInheritedHeader,
+  onToggleInheritedAuth,
+  inheritedDisabledHint,
   onProtocolChange,
   wsUrlBar,
   wsSurface,
@@ -147,6 +153,12 @@ export function TesterShell({
   endpointId: string;
   /** 当前标签这一次发送的传输进度。 */
   uploadProgress: TabUploadProgress | null;
+  /** 继承来的 Header / 鉴权行与它们的勾选回调，原样转给页签内容区。 */
+  inheritedHeaders: InheritedHeaderRow[];
+  inheritedAuth: InheritedAuthRow | null;
+  onToggleInheritedHeader: (headerId: string, enabled: boolean) => void;
+  onToggleInheritedAuth: (enabled: boolean) => void;
+  inheritedDisabledHint?: string;
   /**
    * WebSocket 的地址栏：协议、地址、子协议与连接动作。它占住 HTTP `RequestUrlBar` 的那个
    * 槽位（页签条之上），故两种协议的纵向次序相同；在场时不再渲染 `RequestUrlBar` —— 同一条
@@ -302,6 +314,11 @@ export function TesterShell({
             vars={vars}
             endpointId={endpointId}
             uploadProgress={uploadProgress}
+            inheritedHeaders={inheritedHeaders}
+            inheritedAuth={inheritedAuth}
+            onToggleInheritedHeader={onToggleInheritedHeader}
+            onToggleInheritedAuth={onToggleInheritedAuth}
+            inheritedDisabledHint={inheritedDisabledHint}
             patchDraft={patchDraft}
             onFormatResult={onFormatResult}
           />

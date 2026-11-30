@@ -168,6 +168,7 @@ function makeContext(): BatchSendContext {
       ...Object.keys(DETAILS).map((id) => node(id, 'endpoint', MODULE_ID)),
     ],
     endpointDetails: DETAILS,
+    nodeDefaults: {},
     environments: freezeEnvironments([env()]),
     activeEnvironmentId: ENV_ID,
     activeProjectId: PROJECT_ID,
