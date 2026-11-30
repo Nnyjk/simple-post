@@ -32,9 +32,10 @@ function fileFor(name: string, size: number): File {
 /**
  * 这个请求体里要随请求上传的文件，按请求体里出现的顺序。
  *
- * **只有「没有路径、声明了字节数」的分片才是上传帧**：那种字节由浏览器随发送请求送上来。
- * 有非空 `path` 的分片按路径读盘（桌面形态，或路径在服务端机器上真能读到）；带旧版内联
- * `base64` 的分片由执行层解码，两者都不占上传帧。
+ * **只有「没有路径、没有内联字节、声明了字节数」的分片才是上传帧**：那种字节由浏览器随
+ * 发送请求送上来。有非空 `path` 的分片按路径读盘（桌面形态，或路径在服务端机器上真能读到）；
+ * 带旧版内联 `base64` 的分片由执行层解码（声明了 `size` 也一样，执行层先看 `base64`），
+ * 两者都不占上传帧。
  */
 export function uploadFiles(mode: BodyMode, body: string | null): File[] {
   const text = body ?? '';
@@ -42,8 +43,10 @@ export function uploadFiles(mode: BodyMode, body: string | null): File[] {
     const files: File[] = [];
     for (const part of parseMultipartParts(text)) {
       if (part.enabled === false || !isFilePart(part)) continue;
-      // 读盘与内联字节都不占上传帧，只有「无路径 + 声明了字节数」才是浏览器上传。
-      if ((part.path ?? '') !== '' || part.size === undefined) continue;
+      // 读盘与内联字节都不占上传帧，只有「无路径 + 无内联字节 + 声明了字节数」才是浏览器上传。
+      // 同一行既有 `size` 又有 `base64` 时执行层发内联字节，这里也照同一个顺序判。
+      if ((part.path ?? '') !== '' || part.base64 !== undefined || part.size === undefined)
+        continue;
       files.push(fileFor(part.filename ?? '', part.size));
     }
     return files;

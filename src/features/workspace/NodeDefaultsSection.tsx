@@ -132,6 +132,12 @@ export function NodeDefaultsSection({ nodeId }: { nodeId: string }) {
             onChange={(headers) => {
               setDraft(headers);
               pending.current = { nodeId, headers };
+              // 删行会把焦点一起删掉，浏览器不会再派 blur：这是一次离散动作（与上面两个
+              // 开关同类），当场提交并退出编辑态，否则这份草稿再也等不到刷新。
+              if (headers.length < draft.length) {
+                editing.current = false;
+                commit();
+              }
             }}
             keyPlaceholder="Header 名"
             valuePlaceholder="值（支持 {{var}}）"

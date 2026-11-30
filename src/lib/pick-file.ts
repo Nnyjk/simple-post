@@ -61,7 +61,10 @@ const CONTENT_TYPE_BY_EXTENSION: Record<string, string> = {
 export function fileContentType(name: string, hint?: string): string {
   if (hint) return hint;
   const ext = name.split('.').pop()?.toLowerCase() ?? '';
-  return CONTENT_TYPE_BY_EXTENSION[ext] ?? 'application/octet-stream';
+  // 用自有属性判，别让 `__proto__` / `constructor` 这类名字命中原型上的成员当上 MIME。
+  return Object.hasOwn(CONTENT_TYPE_BY_EXTENSION, ext)
+    ? CONTENT_TYPE_BY_EXTENSION[ext]
+    : 'application/octet-stream';
 }
 
 /** 路径的最后一段。Windows 上是 `\` 分隔，故两种都认。 */
