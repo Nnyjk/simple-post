@@ -135,18 +135,33 @@ describe('组装请求：每一个字符串都是良构的', () => {
   });
 });
 
+/** JSON 文本里的落单代理项转义（`\ud800`）：serde_json 整份拒绝这种写法。 */
+const LONE_ESCAPE = /\\u[dD][89abAB][0-9a-fA-F]{2}/;
+
 describe('二进制模式的请求体', () => {
-  it('文件描述里会发出去的字段已归一', () => {
-    // Content-Type 会作为请求头发出去，路径会进线上 JSON —— 两者都不能带落单代理项
+  it('文件描述里会发出去的字段已归一，转发出去的那份文本后端解析得了', () => {
+    // Content-Type 会作为请求头发出去，路径会进线上 JSON —— 两者都不能带落单代理项。
+    // `JSON.stringify` 把落单代理项写成转义，文本里没有真字符，故这里要断言那份**转义**
+    // 也不再出现：后端的 serde_json 只认良构的那一份。
     const content = JSON.stringify({
       name: 'a.bin',
       size: 3,
       contentType: 'application/x-\uD800',
       path: 'C:\\tmp\\a\uD800.bin',
     });
+    assert.match(content, LONE_ESCAPE, '前提：这条用例本身确实是转义形态');
     const prepared = prepareRequest(prep({ body: { mode: 'binary', content } }));
     const ct = prepared.headers.find(([k]) => k.toLowerCase() === 'content-type');
     assert.equal(ct?.[1], 'application/x-\uFFFD');
-    assert.ok(!LONE.test(prepared.body ?? ''), '文件描述里的路径不能带落单代理项');
+    assert.doesNotMatch(prepared.body ?? '', LONE_ESCAPE, '转义形态的落单代理项不能转发');
+    const forwarded = JSON.parse(prepared.body ?? '{}') as { path?: string; contentType?: string };
+    assert.equal(forwarded.contentType, 'application/x-\uFFFD');
+    assert.equal(forwarded.path, 'C:\\tmp\\a\uFFFD.bin');
+  });
+
+  it('普通文件描述原样透传，不改键序与空白', () => {
+    const content = String.raw`{ "name": "a.bin",  "size": 3, "contentType": "image/png", "path": "C:\\tmp\\a.bin" }`;
+    const prepared = prepareRequest(prep({ body: { mode: 'binary', content } }));
+    assert.equal(prepared.body, content);
   });
 });

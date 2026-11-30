@@ -51,8 +51,7 @@ impl WebClient {
             .send()
             .await?;
         let status = resp.status();
-        let text = resp.text().await?;
-        let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        let body = read_body(resp).await?;
         finish(status, body)
     }
 
@@ -66,9 +65,23 @@ impl WebClient {
         }
         let resp = req.send().await?;
         let status = resp.status();
-        let text = resp.text().await?;
-        let body = serde_json::from_str(&text).unwrap_or(Value::String(text));
+        let body = read_body(resp).await?;
         finish(status, body)
+    }
+}
+
+/// 读正文。2xx 读失败照旧是传输错误；非 2xx 读失败仍是后端的拒绝，把状态码留住，
+/// 正文位置写明它读不出来 —— 否则一个截断的错误页会把 `Backend { status }` 变成
+/// `ClientError::Transport`，调用方就分不清「服务没起来」与「服务拒绝了」。
+async fn read_body(resp: reqwest::Response) -> Result<Value, ClientError> {
+    let status = resp.status();
+    match resp.text().await {
+        Ok(text) => Ok(serde_json::from_str(&text).unwrap_or(Value::String(text))),
+        Err(e) if !status.is_success() => Err(ClientError::Backend {
+            status: status.as_u16(),
+            body: format!("(the error body could not be read: {e})"),
+        }),
+        Err(e) => Err(e.into()),
     }
 }
 

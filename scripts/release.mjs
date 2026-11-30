@@ -775,7 +775,13 @@ async function writeMergedNotes(tag) {
   const version = tag.slice(1);
   const prevTag = previousTag(version);
   const titles = readTitles(`${prevTag}..${tag}`);
-  const { notes } = await draftNotes(tag, titles, version);
+  const { notes, draft } = await draftNotes(tag, titles, version);
+  if (!draft.isDraft) {
+    fail(
+      `${tag} 已经发布了，不是草案`,
+      '本命令只填草案正文；已发布版本的说明要改，先自己确认 gh release edit 的后果',
+    );
+  }
 
   const dir = mkdtempSync(join(tmpdir(), 'simple-post-release-'));
   const file = join(dir, 'notes.md');

@@ -109,12 +109,12 @@ pub struct MultipartPart {
     /// 由**这次请求**上传的文件分片有多少字节。Web 形态下浏览器选的文件没有服务端可读的
     /// 路径，字节随发送请求一起上来；这个数用来写 `Content-Length` 并校验实收字节。
     ///
-    /// 有 `path` 时不用它：那份长度由执行层 `stat` 得到。
+    /// 有 `path` 或内联 `base64` 时不用它：前者由执行层 `stat` 得到长度，后者按解码后的字节数。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u64>,
     /// 旧版本内联在 JSON 里的文件字节（base64）。发送时解码成内存字节，它仍是可用的字节来源：
-    /// 排在非空 `path` 与声明的 `size` 之后，先于文本 `value`。用户重新选过文件后 `path` /
-    /// `size` 取代它，这里就不再内联。
+    /// 排在非空 `path` 之后、声明的 `size` 之前（同一行两者都在时发这份内联字节，不再向浏览器
+    /// 要上传帧），先于文本 `value`。用户重新选过文件后 `path` / `size` 取代它，这里就不再内联。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base64: Option<String>,
     /// 说明。界面上那一列写着什么，不上线。

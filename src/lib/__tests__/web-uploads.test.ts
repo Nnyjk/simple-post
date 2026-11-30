@@ -43,6 +43,14 @@ describe('uploadFiles', () => {
     assert.deepEqual(uploadFiles('multipart', body), []);
   });
 
+  it('同一行既有内联字节又带声明的 size 时仍不占上传帧', () => {
+    // 执行层先看 `base64`，这条帧要了也没人读，还会因为没暂存过而抛错。
+    const body = parts([
+      { name: 'legacy', value: '', enabled: true, filename: 'a.bin', size: 3, base64: 'AAEC' },
+    ]);
+    assert.deepEqual(uploadFiles('multipart', body), []);
+  });
+
   it('binary 模式：内联 base64 的文件不上传（字节由执行层解码）', () => {
     const described = JSON.stringify({
       name: 'a.bin',

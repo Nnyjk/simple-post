@@ -131,12 +131,28 @@ function resolveMultipartBody(content: string, vars: Record<string, string>): Re
  * 描述读不出来（内容不是那份 JSON）时没有 body：发一个空 body 好过发一段被改写过的文本。
  *
  * **原样透传**，与 Rust `body::resolve_binary_body` 同一条：重新序列化会改变键序与空白，
- * 同一份内容在两侧落出不同的 body。
+ * 同一份内容在两侧落出不同的 body。唯一的例外是描述里带落单代理项——那种文本 serde_json
+ * 解析不了，原样发出去只会在执行层报错，故先把它归一再序列化。
  */
 function resolveBinaryBody(content: string): ResolvedBody {
   const file = parseBodyFile(content);
   if (!file) return emptyBody();
-  return { text: content, missing: [] };
+  // 落单的代理项（转义形态 `\ud800` 或原文里的那个码元）`JSON.parse` 都接受，
+  // serde_json 整份拒绝，那时请求执行到一半才失败。`parseBodyFile` 已把字段归一，
+  // 故描述里有落单代理项时改发归一后的那一份；普通描述照旧原样透传。
+  if (!hasLoneSurrogate(content)) return { text: content, missing: [] };
+  return { text: JSON.stringify(file), missing: [] };
+}
+
+/**
+ * 描述文本里的 `name` / `contentType` / `path` 有没有落单的代理项。调用方已确认这份文本
+ * 能解析成文件描述，故这里直接再解析一次，不重复做形状校验。
+ */
+function hasLoneSurrogate(content: string): boolean {
+  const parsed = JSON.parse(content) as Record<string, unknown>;
+  return [parsed.name, parsed.contentType, parsed.path].some(
+    (value) => typeof value === 'string' && /\p{Surrogate}/u.test(value),
+  );
 }
 
 // -------------------------------------------------------------------------

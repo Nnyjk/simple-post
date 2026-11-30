@@ -457,10 +457,22 @@ fn assemble_inner(
                     len: size,
                 });
             }
-            // 没有路径的分片，字节来源三选一：这次请求上传的（`size`）、旧版本内联的
-            // （`base64`）、文本 `value`。
+            // 没有路径的分片，字节来源三选一：旧版本内联的（`base64`）、这次请求上传的
+            // （`size`）、文本 `value`。内联字节排在声明之前——本机已经拿着字节，再向浏览器
+            // 要一次上传帧只会多一条失败路径（旧行没有对应的 `File`），且 `binary` 模式
+            // 的 `from_file` 就是这个顺序。
             None => {
-                if let Some(size) = part.size {
+                if let Some(raw) = part.base64.as_deref() {
+                    // 旧版本内联的字节：解码成内存字节，长度取解码后的真实字节数。有
+                    // `base64` 的那一行就是文件分片，`value` 本来也不参与发包。
+                    let bytes = decode_base64(raw).map_err(|e| {
+                        format!(
+                            "file part `{}` has inline bytes that are not valid base64: {e}",
+                            part.name
+                        )
+                    })?;
+                    push_bytes(&mut segments, &mut len, bytes);
+                } else if let Some(size) = part.size {
                     // 有声明长度的没路径分片 = 这次请求上传的文件。长度只认声明值：通道里
                     // 没有长度可量，`Content-Length` 与进度分母都得靠它。
                     if uploads.is_none() {
@@ -472,16 +484,6 @@ fn assemble_inner(
                     len += size;
                     claimed_uploads = true;
                     segments.push(Segment::Upload { len: size });
-                } else if let Some(raw) = part.base64.as_deref() {
-                    // 旧版本内联的字节：解码成内存字节，长度取解码后的真实字节数。有
-                    // `base64` 的那一行就是文件分片，`value` 本来也不参与发包。
-                    let bytes = decode_base64(raw).map_err(|e| {
-                        format!(
-                            "file part `{}` has inline bytes that are not valid base64: {e}",
-                            part.name
-                        )
-                    })?;
-                    push_bytes(&mut segments, &mut len, bytes);
                 } else {
                     push_bytes(&mut segments, &mut len, part.value.as_bytes().to_vec());
                 }

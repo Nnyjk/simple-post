@@ -520,6 +520,22 @@ fn a_legacy_base64_part_sends_the_decoded_bytes_as_a_file() {
     );
 }
 
+/// 同一行既有旧版内联字节、又带着声明的 `size` 时发内联字节：本机已经拿着字节，不必再
+/// 向浏览器要一次上传帧（旧行没有对应的 `File`），`size` 只当它不存在。
+#[test]
+fn a_part_with_both_inline_bytes_and_a_declared_size_sends_the_inline_bytes() {
+    let mut part = legacy_base64_part("f", "AAEC");
+    part.size = Some(3);
+    let assembled = assemble_with_boundary(&[part], "XYZ").expect("assemble");
+
+    assert!(assembled.body.uploads.is_none(), "内联字节不该占上传帧");
+    let declared = assembled.body.len();
+    let bytes = read_all(assembled.body, CHUNK_BYTES).expect("read");
+    let framed: &[u8] = b"\r\n\0\x01\x02\r\n";
+    assert!(bytes.windows(framed.len()).any(|w| w == framed));
+    assert_eq!(declared as usize, bytes.len());
+}
+
 #[test]
 fn a_legacy_base64_part_keeps_its_own_content_type() {
     let mut part = legacy_base64_part("f", "AAEC");
