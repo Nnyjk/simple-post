@@ -704,11 +704,44 @@ async function draftNotes(tag, titles, next) {
   const notes = draft.body
     ? mergeReleaseBody(draft.body, section)
     : renderReleaseNotes(titles, next);
-  return { notes, draft };
+  return { notes, draft, section };
+}
+
+/**
+ * 把同一份改动小节写进发布资产里的 `latest.json` 的 `notes`。
+ *
+ * 应用内「更新」对话框读的是这一份，不是发布页正文。`release.yml` 生成它的时候
+ * 正文还是模板 —— `### 这一版的改动` 下面只有一句「发布前替换本节」，只改正文的话
+ * 用户在那个框里看到的就是这句注释（v0.1.40–v0.1.45 都是这样）。
+ * 资产不存在时跳过：不是每个版本都带 `latest.json`。
+ */
+function syncUpdaterManifest(tag, section) {
+  const dir = mkdtempSync(join(tmpdir(), 'simple-post-manifest-'));
+  const file = join(dir, 'latest.json');
+  try {
+    const downloaded = exec(
+      'gh',
+      ['release', 'download', tag, '-p', 'latest.json', '-D', dir, '--clobber'],
+      {
+        capture: true,
+      },
+    );
+    if (!downloaded.ok) {
+      log(`${tag} 没有 latest.json 资产，跳过应用内说明`);
+      return;
+    }
+    const manifest = JSON.parse(readFileSync(file, 'utf8'));
+    manifest.notes = mergeReleaseBody(manifest.notes ?? '', section).trimEnd();
+    writeFileSync(file, `${JSON.stringify(manifest, null, 2)}\n`);
+    must('gh', ['release', 'upload', tag, file, '--clobber'], { capture: true });
+    log('应用内更新的说明已同步到 latest.json');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 async function publishRelease(tag, titles, next, { publish }) {
-  const { notes } = await draftNotes(tag, titles, next);
+  const { notes, section } = await draftNotes(tag, titles, next);
 
   const dir = mkdtempSync(join(tmpdir(), 'simple-post-release-'));
   const file = join(dir, 'notes.md');
@@ -724,6 +757,8 @@ async function publishRelease(tag, titles, next, { publish }) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+
+  syncUpdaterManifest(tag, section);
 
   if (publish) {
     log(`已公布 ${tag}`);
@@ -775,7 +810,7 @@ async function writeMergedNotes(tag) {
   const version = tag.slice(1);
   const prevTag = previousTag(version);
   const titles = readTitles(`${prevTag}..${tag}`);
-  const { notes, draft } = await draftNotes(tag, titles, version);
+  const { notes, draft, section } = await draftNotes(tag, titles, version);
   if (!draft.isDraft) {
     fail(
       `${tag} 已经发布了，不是草案`,
@@ -791,6 +826,8 @@ async function writeMergedNotes(tag) {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+
+  syncUpdaterManifest(tag, section);
 
   log(`上一个标签 ${prevTag}；${tag} 的说明已写回正文（仍是草案）`);
   log(`核对后用 gh release edit ${tag} --draft=false 公布`);

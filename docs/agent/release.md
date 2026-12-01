@@ -22,7 +22,7 @@ The smoke test asserts the **response body**, not the status line: an unrouted p
 
 **`update_check` / `update_deployment` / `update_apply` 是 dual-transport 唯一的例外，而且这个不对称是刻意的。** `update_check` 两处都有：`src-tauri/src/commands/update.rs` 的命令与 `GET /api/update/check` 都调 `update_api::check`，因此两条传输拿到的是同一份线上 release 正文（同一个进程内缓存，TTL 6 小时，`force` 绕过 TTL 但同一进程 60 秒内最多强制一次；失败的响应不进缓存）。拿到结论时 `update_api::check` 把那一刻写进 `preferences` 的 `update.last_checked_at`，`update_deployment` 再把它作为 `lastCheckedAt` 回来——浏览器刷新会丢掉渲染层那份 `updateInfo`，设置页的「上次检查」因此以它为回退。`update_deployment` 与 `update_apply` **只在 `serve-web`**：它们回答「这台机器怎么更新」，桌面上这件事由 updater 插件负责，故 `src-tauri/src/lib.rs` 刻意不注册这两条，`src/stores/update-slice.ts` 的桌面分支一次也不调它们（调了只会拿到「command not found」）。谁要加桌面侧实现，先回答「这台机器怎么更新」是谁的问题。
 
-**桌面端看到的「这一版改了什么」不来自 `latest.json`。** `release.yml` 的 `releaseBody` 是构建期模板，写的是安装说明，tauri-action 把它抄进 `latest.json` 的 `notes`；正文里的「这一版的改动」由 `npm run release` 生成并写回 release，`latest.json` 的 `notes` 仍然只有发布模板里的安装说明。故 `update-slice.ts` 在插件报出新版之后另调一次 `update_check` 取线上正文，`latest.json` 那份 `notes` 只在线上正文取不到时显示。
+**桌面端看到的「这一版改了什么」不来自 `latest.json`。** `release.yml` 的 `releaseBody` 是构建期模板，写的是安装说明，tauri-action 把它抄进 `latest.json` 的 `notes`；正文里的「这一版的改动」由 `npm run release` 生成并写回 release，同一份小节也覆盖 `latest.json` 的 `notes`（`syncUpdaterManifest`，发布与 `--notes` 两条路都做）——不改那一份，取不到线上正文时用户看到的就是模板里的「发布前替换本节」。故 `update-slice.ts` 在插件报出新版之后另调一次 `update_check` 取线上正文，`latest.json` 那份 `notes` 只在线上正文取不到时显示。
 
 **`update_apply` 有两道门，必须同时成立：部署声明了 `SIMPLE_POST_UPDATE_COMMAND`（非空白），且服务端跑在口令模式。** 理由是威胁模型而不是便利：能触发 `apply` 的人就是拿到 bearer 口令的人，而没设口令的部署对任何能访问 `/api/*` 的调用方开放，让它执行一条命令等于交出那台机器。命令只从环境变量读，**不接受请求体**——接受请求体等于把「执行任意命令」交给调用方，而这道闸的语义是「按运维声明的那一种方式更新本机」。stdout / stderr 各截到 8 KiB，命令 120 秒后被杀。
 

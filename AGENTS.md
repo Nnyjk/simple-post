@@ -135,7 +135,7 @@ npm run test:mcp       # MCP 端到端（需已编译二进制）
 npm run test:web:auth      # serve-web bearer 鉴权集成
 npm run test:web:basepath  # serve-web 反代基础路径集成
 npm run perf:bench     # serve-web p50/p95/p99（--assert 卡 200ms p95）
-npm run release        # 一次发布：4 个版本源 + 2 个锁文件 → PR → rebase merge → 注解 tag → 等流水线成功并按提交前缀填好发布说明（-- --dry-run 只打印计划，-- --publish 连草案一起取消）
+npm run release        # 一次发布：4 个版本源 + 2 个锁文件 → PR → rebase merge → 注解 tag → 等流水线成功并按提交前缀填好发布说明（同时覆盖 latest.json 的 notes；-- --dry-run 只打印计划，-- --publish 连草案一起取消）
 
 cargo test --workspace
 cargo test -p simple-post-core
