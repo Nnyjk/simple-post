@@ -34,6 +34,7 @@ mod pool;
 mod schema;
 
 pub use pool::{init, ping, with_conn, with_tx, DbPool};
+pub(crate) use schema::copy_legacy_store;
 pub use schema::migrate;
 
 /// CRUD 函数收的连接类型。**再导出而非让调用方各自依赖 `rusqlite`**：编排层要写出

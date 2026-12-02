@@ -137,7 +137,8 @@ fn backup_before_migration(db_path: &Path, from: i64) -> Result<PathBuf, AppErro
     Ok(target)
 }
 
-/// 备份目录里只留最近的 [`BACKUPS_TO_KEEP`] 份，按文件名里的版本、再按 epoch 毫秒从新到旧。
+/// 备份目录里只留最近的 [`BACKUPS_TO_KEEP`] 份：先按 epoch 毫秒从新到旧，时间相同时
+/// 再按版本从新到旧。版本不能优先——从旧库恢复后，较低版本的备份可能才是最新的。
 fn prune_backups(dir: &Path) -> Result<(), AppError> {
     let mut backups: Vec<(i64, u128, PathBuf)> = Vec::new();
     for entry in std::fs::read_dir(dir)? {
@@ -159,7 +160,7 @@ fn prune_backups(dir: &Path) -> Result<(), AppError> {
         };
         backups.push((version, stamp, path));
     }
-    backups.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
+    backups.sort_by(|a, b| b.1.cmp(&a.1).then(b.0.cmp(&a.0)));
     for (_, _, path) in backups.into_iter().skip(BACKUPS_TO_KEEP) {
         std::fs::remove_file(path)?;
     }

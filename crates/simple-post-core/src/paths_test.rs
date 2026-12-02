@@ -5,6 +5,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use rusqlite::Connection;
+
 use super::*;
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
@@ -68,30 +70,38 @@ fn path_helpers_are_pure_joins() {
     );
 }
 
+/// 在 `dir/store.db` 建一个带单行数据的 WAL 库。
+fn write_store(dir: &Path, value: i64) {
+    let conn = Connection::open(dir.join(DB_FILE_NAME)).expect("open store");
+    conn.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE t(x INTEGER);")
+        .expect("create table");
+    conn.execute("INSERT INTO t VALUES (?1)", [value])
+        .expect("insert");
+}
+
+fn read_store(path: &Path) -> i64 {
+    Connection::open(path)
+        .expect("open store")
+        .query_row("SELECT x FROM t", [], |row| row.get(0))
+        .expect("read value")
+}
+
 #[test]
-fn default_layout_moves_the_sqlite_family() {
-    let root = scratch("default-move");
+fn default_layout_copies_the_sqlite_family_and_keeps_the_source() {
+    let root = scratch("default-copy");
     let base = root.join("platform");
     let app = base.join(APP_DIR_NAME);
     std::fs::create_dir_all(&base).unwrap();
-    for (name, body) in [
-        ("store.db", "db"),
-        ("store.db-wal", "wal"),
-        ("store.db-shm", "shm"),
-    ] {
-        std::fs::write(base.join(name), body).unwrap();
-    }
     std::fs::create_dir_all(&app).unwrap();
+    write_store(&base, 42);
 
     migrate_legacy_layout(&app, Some(&base)).expect("migration");
 
-    for (name, body) in [
-        ("store.db", "db"),
-        ("store.db-wal", "wal"),
-        ("store.db-shm", "shm"),
-    ] {
-        assert_eq!(std::fs::read_to_string(app.join(name)).unwrap(), body);
-        assert!(!base.join(name).exists(), "{name} 搬走后源文件该消失");
+    assert_eq!(read_store(&app.join(DB_FILE_NAME)), 42);
+    assert!(base.join(DB_FILE_NAME).exists(), "源库必须保留");
+    assert_eq!(read_store(&base.join(DB_FILE_NAME)), 42);
+    for sidecar in ["store.db-wal", "store.db-shm"] {
+        assert!(!app.join(sidecar).exists(), "{sidecar} 不该出现在目标旁");
     }
 }
 
@@ -101,20 +111,42 @@ fn an_existing_target_keeps_the_legacy_source() {
     let base = root.join("platform");
     let app = base.join(APP_DIR_NAME);
     std::fs::create_dir_all(&base).unwrap();
-    std::fs::write(base.join(DB_FILE_NAME), "legacy").unwrap();
     std::fs::create_dir_all(&app).unwrap();
-    std::fs::write(app.join(DB_FILE_NAME), "current").unwrap();
+    write_store(&base, 7);
+    write_store(&app, 99);
 
     migrate_legacy_layout(&app, Some(&base)).expect("migration");
 
+    assert_eq!(read_store(&app.join(DB_FILE_NAME)), 99);
     assert_eq!(
-        std::fs::read_to_string(app.join(DB_FILE_NAME)).unwrap(),
-        "current"
-    );
-    assert_eq!(
-        std::fs::read_to_string(base.join(DB_FILE_NAME)).unwrap(),
-        "legacy",
+        read_store(&base.join(DB_FILE_NAME)),
+        7,
         "目标已存在时不得删除源文件"
+    );
+}
+
+#[test]
+fn a_corrupt_legacy_store_leaves_no_partial_target() {
+    let root = scratch("corrupt");
+    let base = root.join("platform");
+    let app = base.join(APP_DIR_NAME);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::create_dir_all(&app).unwrap();
+    let garbage = b"not a sqlite database";
+    std::fs::write(base.join(DB_FILE_NAME), garbage).unwrap();
+
+    match migrate_legacy_layout(&app, Some(&base)) {
+        Err(AppError::Db(message)) => assert!(
+            message.contains("store.db"),
+            "错误消息要带源与目标路径: {message}"
+        ),
+        other => panic!("expected Db error, got {other:?}"),
+    }
+    assert!(!app.join(DB_FILE_NAME).exists(), "半成品目标该被清理");
+    assert_eq!(
+        std::fs::read(base.join(DB_FILE_NAME)).unwrap(),
+        garbage,
+        "失败的源文件必须原样保留"
     );
 }
 
@@ -124,17 +156,23 @@ fn a_second_migration_is_a_noop() {
     let base = root.join("platform");
     let app = base.join(APP_DIR_NAME);
     std::fs::create_dir_all(&base).unwrap();
-    std::fs::write(base.join(DB_FILE_NAME), "db").unwrap();
     std::fs::create_dir_all(&app).unwrap();
+    write_store(&base, 42);
 
     migrate_legacy_layout(&app, Some(&base)).expect("first migration");
+    let target = app.join(DB_FILE_NAME);
+    let before = std::fs::read(&target).unwrap();
+    let modified = std::fs::metadata(&target).unwrap().modified().unwrap();
+
     migrate_legacy_layout(&app, Some(&base)).expect("second migration");
 
+    assert_eq!(std::fs::read(&target).unwrap(), before);
     assert_eq!(
-        std::fs::read_to_string(app.join(DB_FILE_NAME)).unwrap(),
-        "db"
+        std::fs::metadata(&target).unwrap().modified().unwrap(),
+        modified,
+        "第二次迁移不该再写目标文件"
     );
-    assert!(!base.join(DB_FILE_NAME).exists());
+    assert!(base.join(DB_FILE_NAME).exists());
 }
 
 #[test]
@@ -157,27 +195,4 @@ fn env_layout_moves_the_port_file_and_logs_and_drops_the_empty_legacy_dir() {
         "line"
     );
     assert!(!legacy.exists(), "搬空后的旧目录该被删掉");
-}
-
-#[test]
-fn migration_errors_are_not_swallowed() {
-    let root = scratch("error");
-    let base = root.join("platform");
-    let app = root.join("app");
-    std::fs::create_dir_all(&base).unwrap();
-    std::fs::write(base.join(DB_FILE_NAME), "db").unwrap();
-    // 应用目录是个普通文件，rename 进它下面必然失败。
-    std::fs::write(&app, "not a dir").unwrap();
-
-    match migrate_legacy_layout(&app, Some(&base)) {
-        Err(AppError::Io(e)) => {
-            let message = e.to_string();
-            assert!(
-                message.contains("store.db"),
-                "错误消息要带源或目标路径: {message}"
-            );
-        }
-        other => panic!("expected Io error, got {other:?}"),
-    }
-    assert!(base.join(DB_FILE_NAME).exists(), "失败的源文件必须保留");
 }

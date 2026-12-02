@@ -23,7 +23,7 @@
 | serve-web | `--data-dir` 给了就用；否则 `default_data_dir()` = `paths::data_dir()`（`cli.rs`、`web_api/serve.rs`） | `%APPDATA%\simple-post\store.db`；给了 `--data-dir D` 则是 `D\store.db` | 仍由 `paths::data_dir()` 算：`%APPDATA%\simple-post\mcp.port` |
 | MCP daemon | `paths::data_dir()`（`crates/simple-post-server/src/lib.rs`）；子进程自行解析，`--data-dir` 不会传给它 | `%APPDATA%\simple-post\store.db` | 由 supervisor 写到 `paths::data_dir()` 目录；独立跑 `mcp` 时自己写 |
 
-macOS / Linux 只是把 `%APPDATA%` 换成 `dirs::data_dir()` 的平台值（`~/Library/Application Support`、`$XDG_DATA_HOME` 或 `~/.local/share`）。旧布局由 `paths::data_dir()` 在首次启动时自动迁移：未设 `SIMPLE_POST_DATA_DIR` 时把平台数据目录根上的 `store.db`、`store.db-wal`、`store.db-shm` 搬进 `<平台数据目录>/simple-post/`；两种布局都把 `<应用目录>/simple-post/{mcp.port,logs}` 上提一层。目标已存在则跳过并保留源文件；搬不动（文件被占用等）时启动失败并报错，不会静默换一份空库。
+macOS / Linux 只是把 `%APPDATA%` 换成 `dirs::data_dir()` 的平台值（`~/Library/Application Support`、`$XDG_DATA_HOME` 或 `~/.local/share`）。旧布局由 `paths::data_dir()` 在首次启动时自动迁移：未设 `SIMPLE_POST_DATA_DIR` 时把平台数据目录根上的 `store.db` 以 `VACUUM INTO` 快照进 `<平台数据目录>/simple-post/`，**源文件保留**（旧实例仍在跑也不会被破坏；快照在一条读事务里连 WAL 一并读，故不需要复制 `-wal`/`-shm`）；两种布局都把 `<应用目录>/simple-post/{mcp.port,logs}` 上提一层。目标已存在则跳过、不碰任何文件；源库不是可读的 SQLite 库时启动失败并报错，半成品目标被清理，不会静默换一份空库。
 
 - **`daemon_supervisor::host_data_dir()` 与库位置一致**：桌面端与 daemon 自启动路径下它走 `paths::data_dir()`，端口记录里的 `data_dir` 字段就是库所在的应用目录。
 - **设 `SIMPLE_POST_DATA_DIR=X` 后应用目录就是 `X` 本身**：库在 `X\store.db`（连同 `-wal`、`-shm`），端口文件在 `X\mcp.port`，日志在 `X\logs`；按目录备份时整个 `X` 都在同一个卷里。
