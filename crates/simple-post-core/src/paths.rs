@@ -22,6 +22,8 @@ pub const DB_FILE_NAME: &str = "store.db";
 pub const PORT_FILE_NAME: &str = "mcp.port";
 /// 日志目录名。
 pub const LOGS_DIR_NAME: &str = "logs";
+/// 备份目录名。
+pub const BACKUPS_DIR_NAME: &str = "backups";
 
 /// 旧默认布局把 SQLite 三件套直接放在平台基准目录下，而不是应用目录里。
 const LEGACY_DB_FILES: [&str; 3] = [DB_FILE_NAME, "store.db-wal", "store.db-shm"];
@@ -95,6 +97,11 @@ pub fn port_file_candidates(dir: &Path) -> [PathBuf; 2] {
 /// `logs/` 在应用目录里的路径。纯函数，不建目录。
 pub fn logs_dir(dir: &Path) -> PathBuf {
     dir.join(LOGS_DIR_NAME)
+}
+
+/// `backups/` 在应用目录里的路径。纯函数，不建目录。
+pub fn backups_dir(dir: &Path) -> PathBuf {
+    dir.join(BACKUPS_DIR_NAME)
 }
 
 /// 把旧布局的文件搬进 `app_dir`。幂等：源缺失或目标已存在都只跳过，不删源文件。

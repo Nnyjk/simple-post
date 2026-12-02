@@ -67,6 +67,7 @@ pub struct RouteSpec {
 //   POST /api/update/apply             - 执行运维声明的更新命令（口令模式下才开放）
 //   GET  /api/logs/export              - 本次运行期间日志导出的纯文本（`scope=all|errors`）
 //   POST /api/logs/client              - 渲染层上报 console.error / 未捕获异常
+//   GET  /api/settings/backup         - 当前设置配置的备份 JSON（偏好表全量）
 //   POST /api/http/send-upload         - 信封 + 浏览器上传的文件字节（`multipart/form-data`）
 //   POST /api/http/send-upload-progress - 同上，响应是进度事件流
 //   POST /api/http/stream-upload       - 同上，响应是 SSE 事件流

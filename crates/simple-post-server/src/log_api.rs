@@ -10,7 +10,7 @@
 //! 由桌面壳打开所在文件夹。它写的是同一份文本，故同一条鉴权纪律——内容可能含凭据，
 //! 这个入口只给本机 IPC 用，不挂到 REST 上。
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde::Serialize;
 
@@ -89,47 +89,11 @@ pub fn export_to_disk_in(dir: &Path, scope: &str) -> Result<Option<LogExportFile
         return Ok(None);
     }
     std::fs::create_dir_all(dir).map_err(AppError::Io)?;
-    let (file_name, path) = write_unique(dir, &doc.file_name, &doc.content)?;
+    let (file_name, path) = crate::fs_util::write_unique_text(dir, &doc.file_name, &doc.content)?;
     Ok(Some(LogExportFile {
         file_name,
         path: path.to_string_lossy().into_owned(),
     }))
-}
-
-/// 独占创建一个文件再把内容写进去，返回真正落地的文件名与路径。
-///
-/// 建议文件名只精确到秒（`logbuf::now_stamp`），同一秒里导出两次会撞名；`create_new`
-/// 让第二次不会把第一次那份盖掉，撞名时在扩展名前追加 `-2`、`-3`。
-fn write_unique(dir: &Path, file_name: &str, content: &str) -> Result<(String, PathBuf), AppError> {
-    let stem = file_name.strip_suffix(".txt").unwrap_or(file_name);
-    for n in 1..=100 {
-        let name = if n == 1 {
-            file_name.to_string()
-        } else {
-            format!("{stem}-{n}.txt")
-        };
-        let path = dir.join(&name);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                use std::io::Write;
-                if let Err(e) = file.write_all(content.as_bytes()) {
-                    let _ = std::fs::remove_file(&path);
-                    return Err(AppError::Io(e));
-                }
-                return Ok((name, path));
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(AppError::Io(e)),
-        }
-    }
-    Err(AppError::Io(std::io::Error::new(
-        std::io::ErrorKind::AlreadyExists,
-        format!("{file_name} 及其 -2..-100 变体都已被占用"),
-    )))
 }
 
 /// 把一份导出写进应用目录下的 `logs/`；目录本身不在这里创建 —— 没有可导出

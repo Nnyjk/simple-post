@@ -20,6 +20,7 @@ import { isUpdaterAvailable } from '@/lib/updater';
 import { describeCheckOutcome } from '@/lib/update/messages';
 import { relativeTime } from '@/lib/update/time';
 import { SettingsCategory, SettingRow } from '../settings/SettingsCategory';
+import { SettingsBackupRow } from '@/features/settings/sections/SettingsBackupRow';
 import { LogExportCard } from './LogExportCard';
 import { UpdateDialog } from './UpdateDialog';
 import { cn, focusRing } from '@/lib/utils';
@@ -82,7 +83,7 @@ export function AboutUpdateCard() {
     <>
       <SettingsCategory
         title="关于"
-        description="版本、更新方式、GitHub 镜像与日志导出"
+        description="版本、更新方式、GitHub 镜像与设置/日志导出"
         icon={<Sparkles className="h-3.5 w-3.5" />}
         actions={
           // 右对齐的纵向小块：按钮在上，结果小字紧贴其下。
@@ -188,6 +189,7 @@ export function AboutUpdateCard() {
             <Badge variant="muted">{desktop ? '桌面端' : (deployment?.shape ?? 'web')}</Badge>
           }
         />
+        <SettingsBackupRow />
       </SettingsCategory>
       {/* 日志小节自带分区头，故它与「关于」并列而不是嵌进去。 */}
       <LogExportCard />
