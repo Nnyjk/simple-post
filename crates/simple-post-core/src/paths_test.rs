@@ -58,6 +58,7 @@ fn path_helpers_are_pure_joins() {
     assert_eq!(store_db_path(app), app.join(DB_FILE_NAME));
     assert_eq!(port_file_path(app), app.join(PORT_FILE_NAME));
     assert_eq!(logs_dir(app), app.join(LOGS_DIR_NAME));
+    assert_eq!(backups_dir(app), app.join(BACKUPS_DIR_NAME));
     assert_eq!(
         port_file_candidates(app),
         [

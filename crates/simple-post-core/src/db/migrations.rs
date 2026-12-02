@@ -117,7 +117,7 @@ fn backup_before_migration(db_path: &Path, from: i64) -> Result<PathBuf, AppErro
             db_path.display()
         ))
     })?;
-    let dir = parent.join("backups");
+    let dir = crate::paths::backups_dir(parent);
     std::fs::create_dir_all(&dir)?;
     let stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)

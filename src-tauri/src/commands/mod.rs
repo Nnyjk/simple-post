@@ -25,6 +25,8 @@ mod environments;
 // 用系统默认浏览器打开网页。桌面 webview 不处理 `<a target="_blank">`，故这条命令
 // 专门给「去 GitHub 看看」这类入口用。
 mod external;
+// 在文件管理器里定位文件。日志导出与设置备份共用这套平台分支。
+mod fs_reveal;
 // 带传输进度的发送。与 `lib.rs` 里的 `http_request` 同一份参数，多的是一条 Channel。
 mod http;
 // 导入 / 导出的四个入口。逻辑在 `crate::interchange_api`（server crate），这里只是
@@ -45,6 +47,8 @@ mod permissions;
 mod projects;
 mod request_settings;
 mod response_history;
+// 设置备份的两个入口。逻辑在 `crate::settings_api`（server crate），这里只是 Tauri 侧的薄壳。
+mod settings_backup;
 mod spec;
 // 流式传输：SSE 与 WebSocket 的事件都经 `tauri::ipc::Channel` 推回渲染层。
 mod stream;
@@ -74,6 +78,8 @@ pub use permissions::*;
 pub use projects::*;
 pub use request_settings::*;
 pub use response_history::*;
+// 设置备份的命令名即模块导出名。
+pub use settings_backup::*;
 // `stream` 与 `update` 都只是薄壳，命令名即模块导出名。
 pub use stream::*;
 pub use update::*;

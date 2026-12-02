@@ -152,6 +152,15 @@ export const COMMANDS = {
   logExport: 'log_export',
   logExportFile: 'log_export_file',
 
+  // ----- 设置备份 -----
+  // 两条都不收参数。
+  // `settingsBackup` 两条传输都有：返回 `SettingsBackup { fileName, content }`，浏览器形态
+  // 拿回内容自己下载。
+  // `settingsBackupFile` 只落桌面壳：返回 `SettingsBackupFile { fileName, path }`，文件已写进
+  // 应用数据目录 `backups/` 并打开文件管理器，没有内容字段；`WEB_ROUTES` 里刻意没有条目。
+  settingsBackup: 'settings_backup',
+  settingsBackupFile: 'settings_backup_file',
+
   // ----- 宿主交互（桌面壳） -----
   // `openExternalUrl` 只落在桌面壳：webview 不处理 `<a target="_blank">`（wry 没有
   // 新窗口处理器时一律拒绝），故桌面端的 GitHub 入口改由 Rust 交给系统默认浏览器。

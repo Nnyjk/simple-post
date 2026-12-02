@@ -331,6 +331,11 @@ pub fn build_router(state: WebState, spa_dir: PathBuf) -> Router {
         // 上报口，逻辑在 `crate::log_api`。
         .route("/api/logs/export", get(logs_export))
         .route("/api/logs/client", post(logs_client))
+        // ---- settings backup ----
+        //
+        // 只回文本，不写盘：浏览器形态由前端自己下载。与日志导出同一条鉴权纪律，
+        // **不在** `auth::is_public_path` 名单里——备份含偏好表全量。
+        .route("/api/settings/backup", get(settings_backup_get))
         // ---- updates（只有无头 serve-web 用；桌面端走 tauri updater 插件）----
         //
         // `check` 的失败也是 200：降级信息在响应体的 `error` 字段里，因为渲染层的

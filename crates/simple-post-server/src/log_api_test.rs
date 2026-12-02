@@ -8,9 +8,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 use simple_post_core::logbuf::{self, LogLevel};
 
+use crate::fs_util::write_unique_text;
 use crate::log_api::{
-    append_client_event, export, export_to_disk_in, redact_credentials, write_unique,
-    CLIENT_FIELD_LIMIT_CHARS,
+    append_client_event, export, export_to_disk_in, redact_credentials, CLIENT_FIELD_LIMIT_CHARS,
 };
 
 /// 文件名形如 `simple-post-logs-20261118-112909.txt`：前缀固定，中间 15 个字符的时间戳，
@@ -252,8 +252,10 @@ fn a_second_export_in_the_same_second_lands_beside_the_first() {
     std::fs::create_dir_all(&dir).expect("临时目录建不出来");
 
     let suggested = "simple-post-errors-20261130-000000.txt";
-    let (first, first_path) = write_unique(&dir, suggested, "dup-marker").expect("写盘不该失败");
-    let (second, second_path) = write_unique(&dir, suggested, "dup-marker").expect("写盘不该失败");
+    let (first, first_path) =
+        write_unique_text(&dir, suggested, "dup-marker").expect("写盘不该失败");
+    let (second, second_path) =
+        write_unique_text(&dir, suggested, "dup-marker").expect("写盘不该失败");
 
     assert_eq!(first, suggested);
     assert_eq!(second, "simple-post-errors-20261130-000000-2.txt");

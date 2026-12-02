@@ -35,6 +35,8 @@ pub mod dynamic_api;
 /// 环境的创建编排。Tauri 命令与 REST 路由都只调它，故两条 transport 不必各写一遍
 /// ——见 AGENTS.md 的 dual-transport invariant。
 pub mod environment_api;
+/// 落盘助手：独占新建文件，撞名时另起一个。日志导出与设置备份共用。
+mod fs_util;
 pub mod http_config;
 /// 导入 / 导出的编排层。Tauri 命令与 REST 路由都只调它，故两条 transport 不必
 /// 各写一遍——见 AGENTS.md 的 dual-transport invariant。
@@ -50,6 +52,9 @@ pub mod port_registry;
 /// 项目与资源树节点的创建编排。Tauri 命令与 REST 路由都只调它，故两条 transport
 /// 不必各写一遍——见 AGENTS.md 的 dual-transport invariant。
 pub mod project_api;
+/// 设置备份的编排层。Tauri 命令与 REST 路由都只调它，故两条 transport 不必各写
+/// 一遍——见 AGENTS.md 的 dual-transport invariant。
+pub mod settings_api;
 /// 一份接口规格的编排层。REST 路由与 MCP 工具都只调它，故两个宿主不必
 /// 各写一遍——见 AGENTS.md 的 dual-transport invariant。
 pub mod spec_api;

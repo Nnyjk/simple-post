@@ -421,6 +421,10 @@ export const WEB_ROUTES: Partial<Record<TauriCommand, RouteSpec>> = {
   },
   [COMMANDS.logClientEvent]: { method: 'POST', path: () => '/api/logs/client' },
 
+  // ----- 设置备份 -----
+  // 不在 `auth::is_public_path` 名单里：备份含全部设置，口令模式下必须带 bearer。
+  [COMMANDS.settingsBackup]: { method: 'GET', path: () => '/api/settings/backup' },
+
   // ----- updates -----
   // 三条都有 `serve-web` 路由。桌面壳只实现 `update_check`（走 IPC，不经过 `WEB_ROUTES`）；
   // `deployment` / `apply` 在桌面没有实现。

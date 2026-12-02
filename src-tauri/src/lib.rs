@@ -34,7 +34,7 @@ pub use simple_post_mcp::{daemon_http, mcp};
 // `project_api` 与 `environment_api` 也是 —— 项目、节点与环境的创建编排。
 pub use simple_post_server::{
     auth, cli, daemon_supervisor, dto, dynamic_api, environment_api, http_config, interchange_api,
-    log_api, port_registry, project_api, update_api, web_api,
+    log_api, port_registry, project_api, settings_api, update_api, web_api,
 };
 
 // CLI 入口。`serve-web` / `mcp` 与宿主无关，归 server crate；桌面二进制仍转发到它们，
@@ -246,6 +246,11 @@ pub fn run() {
             crate::commands::log_export,
             crate::commands::log_export_file,
             crate::commands::log_client_event,
+            // 设置备份。`settings_backup` 与 REST 的 `GET /api/settings/backup` 调同一个
+            // `settings_api::backup`；`settings_backup_file` 只在桌面壳，写进应用目录下的
+            // `backups/`。
+            crate::commands::settings_backup,
+            crate::commands::settings_backup_file,
             // 用系统默认浏览器打开网页：桌面 webview 不处理 `<a target="_blank">`，
             // 故设置页与欢迎页的 GitHub 入口都经过这条命令。
             crate::commands::open_external_url,

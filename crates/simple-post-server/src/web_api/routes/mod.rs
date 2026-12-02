@@ -15,6 +15,7 @@ pub(crate) mod preferences;
 pub(crate) mod projects;
 pub(crate) mod request_settings;
 pub(crate) mod response_history;
+pub(crate) mod settings_backup;
 pub(crate) mod spec;
 pub(crate) mod stream;
 pub(crate) mod update;
@@ -60,6 +61,7 @@ pub(crate) use response_history::{
     response_history_append, response_history_clear, response_history_keep_get,
     response_history_keep_put, response_history_list, response_history_set_favorite,
 };
+pub(crate) use settings_backup::settings_backup_get;
 pub(crate) use spec::spec_upsert;
 pub(crate) use stream::{http_stream, http_stream_cancel};
 pub(crate) use update::{update_apply, update_check, update_deployment};
