@@ -5,7 +5,7 @@
 //! `simple-post-mcp` 桥接二进制都经这里解析——任何一处另写一遍，两端就会指向不同的
 //! 库或端口文件。
 //!
-//! [`data_dir`] 在返回前创建应用目录并把旧布局搬进来；其余路径函数都是纯函数。
+//! [`data_dir`] 在返回前创建应用目录，把旧布局的库快照进来、其余文件搬进来；其余路径函数都是纯函数。
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -24,9 +24,6 @@ pub const PORT_FILE_NAME: &str = "mcp.port";
 pub const LOGS_DIR_NAME: &str = "logs";
 /// 备份目录名。
 pub const BACKUPS_DIR_NAME: &str = "backups";
-
-/// 旧默认布局把 SQLite 三件套直接放在平台基准目录下，而不是应用目录里。
-const LEGACY_DB_FILES: [&str; 3] = [DB_FILE_NAME, "store.db-wal", "store.db-shm"];
 
 /// 解析应用目录：`env` 非空时原样返回它的值，否则在 `platform_base` 下追加
 /// [`APP_DIR_NAME`]。纯函数，不碰磁盘。
@@ -56,9 +53,9 @@ pub fn data_dir_readonly() -> Result<PathBuf, AppError> {
     resolve_data_dir(env.as_deref(), dirs::data_dir().as_deref())
 }
 
-/// 解析应用目录、创建它，再把旧布局的文件搬进来，最后返回它。
+/// 解析应用目录、创建它，再把旧布局的库快照进来、其余文件搬进来，最后返回它。
 ///
-/// 设了 `SIMPLE_POST_DATA_DIR` 时跳过默认布局的 SQLite 搬家——那种布局的库不在平台
+/// 设了 `SIMPLE_POST_DATA_DIR` 时跳过默认布局的 SQLite 快照——那种布局的库不在平台
 /// 基准目录下。旧布局的 `mcp.port` / `logs/` 两种布局都搬。
 pub fn data_dir() -> Result<PathBuf, AppError> {
     let env = std::env::var_os(DATA_DIR_ENV);
@@ -104,19 +101,19 @@ pub fn backups_dir(dir: &Path) -> PathBuf {
     dir.join(BACKUPS_DIR_NAME)
 }
 
-/// 把旧布局的文件搬进 `app_dir`。幂等：源缺失或目标已存在都只跳过，不删源文件。
+/// 把旧布局带进 `app_dir`。幂等：源缺失或目标已存在都只跳过。
 ///
-/// `default_base` 给定时（即未设 `SIMPLE_POST_DATA_DIR`），把 `<default_base>` 下的
-/// SQLite 三件套搬到 `<app_dir>`。两种布局都处理 `<app_dir>/simple-post/` 里残留的
-/// `mcp.port` 与 `logs/`（旧版设了 `SIMPLE_POST_DATA_DIR` 时它们落在这一层）。
+/// `default_base` 给定时（即未设 `SIMPLE_POST_DATA_DIR`），把 `<default_base>/store.db`
+/// 以 `VACUUM INTO` 快照成 `<app_dir>/store.db`，**源文件保留**：旧实例仍在跑也不会被
+/// 破坏，也无需复制 `-wal` / `-shm`（SQLite 在一条读事务里把两者一并读进快照）。
+/// 两种布局都处理 `<app_dir>/simple-post/` 里残留的 `mcp.port` 与 `logs/`（旧版设了
+/// `SIMPLE_POST_DATA_DIR` 时它们落在这一层）；这两个没有 WAL 家族，仍用 rename。
 ///
-/// 两个进程同时迁移时，后到的 rename 会因目标已存在而失败；目标出现即视为另一个进程
-/// 已完成，按跳过处理。其余错误原样上抛，消息带源与目标路径。
+/// `mcp.port` / `logs/` 的 rename 遇到目标已存在即视为另一个进程已完成，按跳过处理。
+/// 其余错误原样上抛，消息带源与目标路径。
 pub fn migrate_legacy_layout(app_dir: &Path, default_base: Option<&Path>) -> Result<(), AppError> {
     if let Some(base) = default_base {
-        for name in LEGACY_DB_FILES {
-            rename_if_absent(&base.join(name), &app_dir.join(name))?;
-        }
+        crate::db::copy_legacy_store(&base.join(DB_FILE_NAME), &app_dir.join(DB_FILE_NAME))?;
     }
 
     let legacy = app_dir.join(APP_DIR_NAME);

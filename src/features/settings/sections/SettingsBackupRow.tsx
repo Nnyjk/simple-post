@@ -47,7 +47,11 @@ export function SettingsBackupRow() {
   return (
     <SettingRow
       label="备份设置"
-      description="把当前设置（偏好表全量）导出成 JSON，存进应用数据目录的 backups/"
+      description={
+        IS_TAURI_SHELL
+          ? '把当前设置（偏好表全量）导出成 JSON，存进应用数据目录的 backups/'
+          : '把当前设置（偏好表全量）导出成 JSON 文件并下载'
+      }
       // 控件只有一行，而标签带第二行描述：顶端对齐会让按钮看起来压在标签上。
       align="center"
       hint={result ?? undefined}

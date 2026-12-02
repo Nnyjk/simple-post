@@ -1,8 +1,55 @@
-//! 磁盘布局：`SCHEMA_SQL` 的执行与增量补列；版本判定在 `db::migrations`。
+//! 磁盘布局：`SCHEMA_SQL` 的执行、增量补列与旧库快照；版本判定在 `db::migrations`。
+
+use std::path::Path;
 
 use rusqlite::{params, Connection};
 
 use crate::error::AppError;
+
+/// 用一次 `VACUUM INTO` 把旧布局的库快照进应用目录，源文件原样保留。
+///
+/// 目标已存在时不碰任何文件，返回 `Ok(false)`。SQLite 在一条读事务里读取库与 WAL，
+/// 故旧实例仍在写也不会抄到一半的状态，也不需要 rename 源文件。失败时若目标已出现
+/// （另一个进程先建成）算成功；否则清理半成品并返回带源/目标路径的错误。
+pub(crate) fn copy_legacy_store(source: &Path, target: &Path) -> Result<bool, AppError> {
+    if !source.exists() || target.exists() {
+        return Ok(false);
+    }
+    // 单引号是 `VACUUM INTO` 唯一的字面量边界，路径里的单引号要成对写。
+    let escaped = target.to_string_lossy().replace('\'', "''");
+    let copied = Connection::open(source)
+        .and_then(|conn| conn.execute_batch(&format!("VACUUM INTO '{escaped}';")));
+    match copied {
+        Ok(()) => {
+            tracing::info!(
+                "copied legacy store {} to {} (source left in place)",
+                source.display(),
+                target.display()
+            );
+            Ok(true)
+        }
+        Err(_) if target.exists() => Ok(true),
+        Err(e) => {
+            match std::fs::remove_file(target) {
+                Ok(()) => {}
+                Err(cleanup) if cleanup.kind() == std::io::ErrorKind::NotFound => {}
+                Err(cleanup) => {
+                    return Err(AppError::Db(format!(
+                        "copy legacy store {} -> {} failed: {e}; cannot remove {}: {cleanup}",
+                        source.display(),
+                        target.display(),
+                        target.display()
+                    )))
+                }
+            }
+            Err(AppError::Db(format!(
+                "copy legacy store {} -> {}: {e}",
+                source.display(),
+                target.display()
+            )))
+        }
+    }
+}
 
 /// 执行内嵌 `schema.sql`，把既有库补到当前列集，再修复旧布局写的行。幂等，每次启动可调。
 ///

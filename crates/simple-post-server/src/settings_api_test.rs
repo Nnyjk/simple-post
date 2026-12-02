@@ -5,6 +5,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::db;
+use crate::fs_util::write_unique_text;
 use crate::settings_api::backup_to_disk_in;
 
 /// 建一个只属于本条用例的空目录。
@@ -69,7 +70,7 @@ fn the_backup_lands_in_the_requested_dir_as_parseable_json() {
 }
 
 #[test]
-fn a_second_backup_in_the_same_second_lands_beside_the_first() {
+fn a_second_backup_lands_beside_the_first_with_a_distinct_name() {
     let dir = scratch("dup");
     let pool = seeded_pool(&dir);
     let backup_dir = dir.join("backups");
@@ -77,8 +78,9 @@ fn a_second_backup_in_the_same_second_lands_beside_the_first() {
     let first = backup_to_disk_in(&pool, &backup_dir).expect("第一次备份");
     let second = backup_to_disk_in(&pool, &backup_dir).expect("第二次备份");
 
-    let stem = first.file_name.trim_end_matches(".json");
-    assert_eq!(second.file_name, format!("{stem}-2.json"));
+    assert_ne!(first.file_name, second.file_name);
+    assert!(Path::new(&first.path).exists(), "第一份备份该在磁盘上");
+    assert!(Path::new(&second.path).exists(), "第二份备份该在磁盘上");
 
     let names: Vec<String> = std::fs::read_dir(&backup_dir)
         .expect("备份目录可读")
@@ -97,6 +99,20 @@ fn a_second_backup_in_the_same_second_lands_beside_the_first() {
     for expected in [&first.file_name, &second.file_name] {
         assert!(names.contains(expected), "缺少 {expected}");
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 撞名语义：固定建议文件名时第二次落成 `-2`。与时钟无关。
+#[test]
+fn a_fixed_backup_name_collision_gets_a_sequence_suffix() {
+    let dir = scratch("collision");
+
+    let first = write_unique_text(&dir, "settings-backup-fixed.json", "{}").expect("第一次写盘");
+    let second = write_unique_text(&dir, "settings-backup-fixed.json", "{}").expect("第二次写盘");
+
+    assert_eq!(first.0, "settings-backup-fixed.json");
+    assert_eq!(second.0, "settings-backup-fixed-2.json");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -54,7 +54,7 @@ body:
       label: 这个改动触及以下哪条红线？（可多选，据此决定改动量）
       options:
         - label: 数据结构 / schema
-          description: 新字段必须走 db::ADDED_COLUMNS，不能 bump SCHEMA_VERSION——bump 会要求每个用户在启动时先备份再迁移。
+          description: 能用 db::ADDED_COLUMNS 追加带默认值的可空列时不升 SCHEMA_VERSION；其余改动升版并在 db/migrations.rs 的 MIGRATIONS 追加步骤。
         - label: MCP 工具注册或权限
           description: 新增工具要同时改 tool_table() 和 REQUIRED_CAPABILITY，且要带上正确的 Capability（Read < Create < Update < Delete < Send）。
         - label: 前后端命令

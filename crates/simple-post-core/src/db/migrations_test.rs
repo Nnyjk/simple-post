@@ -260,7 +260,34 @@ fn backup_pruning_keeps_the_three_most_recent() {
     left.sort();
     assert_eq!(
         left,
-        ["store.v5.300.db", "store.v6.100.db", "store.v6.200.db"],
-        "pruning keeps the three newest by (version, timestamp)"
+        ["store.v5.200.db", "store.v5.300.db", "store.v6.200.db"],
+        "pruning keeps the three newest by timestamp, version only breaks ties"
+    );
+}
+
+#[test]
+fn backup_pruning_prefers_a_newer_timestamp_over_a_higher_version() {
+    let dir = temp_dir("prune-old-version-newer").join("backups");
+    std::fs::create_dir_all(&dir).unwrap();
+    for name in [
+        "store.v6.100.db",
+        "store.v6.200.db",
+        "store.v6.300.db",
+        "store.v5.900.db",
+    ] {
+        std::fs::write(dir.join(name), b"x").unwrap();
+    }
+
+    prune_backups(&dir).unwrap();
+
+    let mut left: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        ["store.v5.900.db", "store.v6.200.db", "store.v6.300.db"],
+        "a newer backup of an older schema version must survive pruning"
     );
 }
