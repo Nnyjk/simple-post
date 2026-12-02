@@ -28,6 +28,10 @@ fn write_lock() -> &'static Mutex<()> {
 ///   * `Ok(false)` —— 文件已存在（`AlreadyExists`），调用方应去查看现有记录。
 ///   * `Err(_)`    —— 真正的 IO 失败。
 fn try_create_new(path: &Path, json: &[u8]) -> Result<bool, AppError> {
+    // 路径函数不建目录：全新安装上第一个写端口文件的就是 daemon，应用目录得在这里建。
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)

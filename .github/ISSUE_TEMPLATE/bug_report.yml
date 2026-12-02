@@ -74,7 +74,7 @@ body:
       label: 这个缺陷触及以下哪条红线？（可多选）
       options:
         - label: 数据结构 / schema
-          description: 新增或修改了表、列、迁移。改动可能涉及 SCHEMA_VERSION——注意 bump 会删掉每个用户的 store.db。
+          description: 新增或修改了表、列、迁移。改动可能涉及 SCHEMA_VERSION——bump 会要求每个用户在启动时先备份再迁移，必须同时写迁移步骤。
         - label: MCP 工具注册或权限
           description: 涉及 tool_table() / REQUIRED_CAPABILITY / 项目权限闸。工具「看起来注册正常但永远被拒绝」是这一类的典型症状。
         - label: 前后端命令

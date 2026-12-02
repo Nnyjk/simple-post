@@ -103,9 +103,9 @@ enum Cmd {
         #[arg(long)]
         spa_dir: Option<String>,
 
-        /// Data directory. Defaults to `dirs::data_dir()` (or
-        /// `SIMPLE_POST_DATA_DIR` when that is set) so the GUI and the
-        /// server share the same SQLite file.
+        /// Data directory. Defaults to `<platform data dir>/simple-post` (or
+        /// the value of `SIMPLE_POST_DATA_DIR` when set) so the GUI, the server
+        /// and the MCP daemon share the same `store.db` and `mcp.port`.
         #[arg(long)]
         data_dir: Option<String>,
 

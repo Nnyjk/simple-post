@@ -233,7 +233,7 @@ docker run --rm -v simple-post_simple-post-data:/data -v "$PWD":/backup alpine \
 docker compose --project-directory . -f docker/docker-compose.yml start
 ```
 
-压缩包里是数据卷的全部内容：SQLite 库（`store.db` 及其 `-wal`、`-shm` 文件）与端口登记文件 `simple-post/mcp.port`。恢复时先清空卷再解包，并把属主改回应用用的 uid 10001：
+压缩包里是数据卷的全部内容：SQLite 库（`store.db` 及其 `-wal`、`-shm` 文件）、端口登记文件 `mcp.port` 与 `logs/` 目录。恢复时先清空卷再解包，并把属主改回应用用的 uid 10001：
 
 ```bash
 docker compose --project-directory . -f docker/docker-compose.yml down
@@ -286,7 +286,7 @@ curl http://localhost:4173/api/healthz
 # {"status":"ok","version":"…","shape":"server"}
 ```
 
-数据目录由环境变量 `SIMPLE_POST_DATA_DIR` 决定（未设置时是 `dirs::data_dir()`，Windows 上即 `%APPDATA%`）：SQLite 文件 `store.db` 直接落在该目录下，端口登记文件 `mcp.port` 落在该目录下的 `simple-post/` 子目录里。把该目录挂到持久卷即可。
+数据目录由环境变量 `SIMPLE_POST_DATA_DIR` 决定（未设置时是 `<dirs::data_dir()>/simple-post`，Windows 上即 `%APPDATA%\simple-post`）：SQLite 文件 `store.db`、端口登记文件 `mcp.port` 与 `logs/` 都直接落在该目录下。把该目录挂到持久卷即可。
 
 MCP 客户端连接 `http://host:<MCP 端口>/mcp`，并带上 `Authorization: Bearer <口令>`。那个端口由设置面板「连接 → HTTP 服务配置」里的「端口」决定，与主端口（4173）是两个端口。那个端口上只有 `/mcp`、`/mcp/healthz` 与 `/mcp/tools`，没有 REST 接口与单页应用。这个端口是唯一对外暴露 MCP 的位置，部署侧发布它时，发布的目标端口必须与设置里填写的数字一致。
 

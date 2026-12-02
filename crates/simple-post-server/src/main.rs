@@ -48,10 +48,10 @@ enum Cmd {
         #[arg(long)]
         spa_dir: Option<String>,
 
-        /// Data directory. Defaults to `dirs::data_dir()` (or
-        /// `SIMPLE_POST_DATA_DIR` when that is set). Mount this on a volume in a
-        /// container: it holds the SQLite database (`store.db`), the
-        /// `simple-post/mcp.port` record, and every environment definition.
+        /// Data directory. Defaults to `<platform data dir>/simple-post` (or
+        /// the value of `SIMPLE_POST_DATA_DIR` when set). Mount this on a
+        /// volume in a container: the SQLite database (`store.db`), the
+        /// `mcp.port` record, and `logs/` all live directly in it.
         #[arg(long)]
         data_dir: Option<String>,
 

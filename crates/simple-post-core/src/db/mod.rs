@@ -5,7 +5,7 @@
 //! - 读用 `db::with_conn`，写用 `db::with_tx`；所有 CRUD 模块只能走这两者之一。
 //! - `init` 里启用 WAL：读者互不阻塞，单个写者也不阻塞读者。
 //! - 库文件在 `<data_dir>/store.db`；`data_dir` 通常由 `--data-dir`、`SIMPLE_POST_DATA_DIR`
-//!   或 `dirs::data_dir()` 解析出来（Windows 默认即 `%APPDATA%\store.db`），
+//!   或 `dirs::data_dir()` 解析出来（Windows 默认即 `%APPDATA%\simple-post\store.db`），
 //!   目录和文件缺失时自动创建；首次启动建完表即止。
 //! - `db::ping` 是廉价存活探针。
 //!
@@ -29,6 +29,7 @@ pub mod projects;
 pub mod response_history;
 
 // 内部子模块：定义在这些文件里，对外接口（`db::init` / `db::migrate` / …）由本文件重导出。
+mod migrations;
 mod pool;
 mod schema;
 
@@ -49,10 +50,14 @@ pub(crate) mod test_support;
 
 /// 本构建读写的布局，由 `schema.sql` 末尾写入 `PRAGMA user_version`。
 ///
-/// **仅当旧版本文件无法满足新形状时才可 bump**（删列/改名、一表拆多表）。纯增量的改动
-/// （新表、可空新列）不需要：`CREATE TABLE IF NOT EXISTS` 已覆盖，缺列靠 `db::schema` 的
-/// `ADDED_COLUMNS` 补。改 `domain.rs` 里 auth 的字段名同样要 bump：`auth_json` 存的是
-/// serde 原样输出，改名后旧行反序列化不出来。
+/// **升版必须同步三处**：改这个常量、改 `schema.sql` 末尾的 `PRAGMA user_version`、
+/// 在 `db::migrations::MIGRATIONS` 追加一步（`version` 等于新的常量值，`up` 完成形状改动）。
+/// 升级前 `db::migrations::ensure_current_schema` 用 `VACUUM INTO` 把库备份到
+/// `<data_dir>/backups/`；找不到连续步骤链的旧文件被拒绝打开，**不删库**。
+///
+/// 纯增量的改动（新表、可空新列）不需要升版：`CREATE TABLE IF NOT EXISTS` 已覆盖，缺列靠
+/// `db::schema` 的 `ADDED_COLUMNS` 补。改 `domain.rs` 里 auth 的字段名同样要升版：
+/// `auth_json` 存的是 serde 原样输出，改名后旧行反序列化不出来。
 ///
 /// 版本号历史写在 `schema.sql` 末尾，改动请同步。
 pub const SCHEMA_VERSION: i64 = 5;

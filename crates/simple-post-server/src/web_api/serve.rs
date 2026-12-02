@@ -7,14 +7,14 @@ use std::path::PathBuf;
 use crate::daemon_supervisor::McpDaemonHandle;
 use crate::db;
 use crate::error::AppError;
-use crate::port_registry;
 
 use super::router::{build_router, WebState};
 
 /// 绑定 TCP listener 并服务到 SIGINT/SIGTERM。
 ///
-/// `data_dir` 供 daemon supervisor 定位 SQLite 文件，必须与桌面端 `port_registry::data_dir()` 的
-/// 解析结果一致（`SIMPLE_POST_DATA_DIR`，未设时是 `dirs::data_dir()`），两种形态才共用同一数据库。
+/// `data_dir` 供 daemon supervisor 定位 SQLite 文件，必须与桌面端
+/// `simple_post_core::paths::data_dir()` 的解析结果一致（`SIMPLE_POST_DATA_DIR`，未设时是
+/// `<dirs::data_dir()>/simple-post`），两种形态才共用同一数据库。
 /// `auto_start_daemon` 为 `Some(bool)` 时 CLI 已给定答案，`None` 时由持久化的 `mcp.auto_start`
 /// 行决定。在这里解析而非在 `main.rs`：那边会另开一个 `db::init()` 池只为读一个 preference。
 /// **MCP 的端点是守护进程自己的监听端口**，由持久化的 `mcp.http_config` 决定：守护进程启动时
@@ -114,10 +114,10 @@ pub fn default_spa_dir() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("dist"))
 }
 
-/// 数据目录。与 `port_registry::data_dir()` 同一解析结果——守护子进程与本进程
-/// 必须落在同一处，`mcp.port` 才发现得到。
+/// 数据目录。与桌面端 `simple_post_core::paths::data_dir()` 同一解析结果——守护子进程
+/// 与本进程必须落在同一处，`mcp.port` 才发现得到。
 pub fn default_data_dir() -> Result<PathBuf, AppError> {
-    port_registry::data_dir()
+    simple_post_core::paths::data_dir()
 }
 
 // -------------------------------------------------------------------------

@@ -9,24 +9,25 @@ use rusqlite::{Connection, OpenFlags};
 
 use crate::error::AppError;
 
-use super::schema::{ensure_current_schema, migrate};
-use super::SCHEMA_VERSION;
+use super::migrations::{ensure_current_schema, SchemaStatus};
+use super::schema::migrate;
 
 /// 共享连接池。`DbPool` 只是 `Arc` 包裹的廉价克隆，可随意传递。
 /// 池大小固定 4：SQLite 本就串行化写入，池更大只增加争用、不增吞吐。
 pub type DbPool = r2d2::Pool<SqliteConnectionManager>;
 
-/// 打开（或创建）`<data_dir>/store.db`，升到 [`SCHEMA_VERSION`]，返回连接池。
+/// 打开（或创建）`<data_dir>/store.db`，升到 [`crate::db::SCHEMA_VERSION`]，返回连接池。
 ///
-/// `data_dir` 通常是 `dirs::data_dir()`（Windows 上即 `%APPDATA%`），设了
-/// `SIMPLE_POST_DATA_DIR` 时是那个目录，缺失即创建。旧布局的文件是**替换而非升级**
-/// （见 [`ensure_current_schema`]），故只记日志，不在每次启动时打扰用户。
+/// `data_dir` 通常是 `dirs::data_dir()` 下的 `simple-post`（Windows 上即
+/// `%APPDATA%\simple-post`），设了 `SIMPLE_POST_DATA_DIR` 时是那个目录，缺失即创建。
+/// 版本落后的文件由 [`ensure_current_schema`] 就地升级，升级前的快照落在
+/// `<data_dir>/backups/`。
 pub fn init(data_dir: &Path) -> Result<DbPool, AppError> {
     std::fs::create_dir_all(data_dir)?;
     let db_path = data_dir.join("store.db");
 
     // 先于任何连接发出：陈旧文件上开池，读会成功但表已非本构建所理解。
-    let rebuilt = ensure_current_schema(&db_path)?;
+    let status = ensure_current_schema(&db_path)?;
 
     let manager = SqliteConnectionManager::file(&db_path)
         .with_flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
@@ -55,12 +56,14 @@ pub fn init(data_dir: &Path) -> Result<DbPool, AppError> {
     // 新建池的首次 checkout 会真正建连接——锁文件/坏路径在这里暴露。
     ping(&pool)?;
 
-    if rebuilt {
-        tracing::warn!(
-            "database schema v{SCHEMA_VERSION}: replaced an older store.db at {} — \
-             its contents are gone",
-            db_path.display()
-        );
+    match status {
+        SchemaStatus::Migrated { from, to, backup } => tracing::info!(
+            "database schema: migrated {} from v{from} to v{to}; backup at {}",
+            db_path.display(),
+            backup.display()
+        ),
+        // 新装与已在当前版本都是正常路径，不打扰用户。
+        SchemaStatus::Created | SchemaStatus::Current => {}
     }
 
     Ok(pool)

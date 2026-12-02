@@ -445,8 +445,8 @@ END;
 -- 抓住。
 --
 -- 版本历史：
---   0  版本号之前（原 modules/collections/endpoints 三表布局）。任何标记为 0 的文件
---      当前构建读不了，会被从零重建。
+--   0  版本号之前（原 modules/collections/endpoints 三表布局）。当前构建没有到它的迁移
+--      路径，会被拒绝打开（原文件保留）。
 --   2  `nodes` / `endpoint_details` 以增量方式加入，故更旧的 v2 文件在下次
 --      `CREATE TABLE IF NOT EXISTS` 时白得它们，不需要自己的版本。
 --   3  当前。没有任何一列改动——改动的是 `endpoint_details.auth_json` **装的东西**。它存
@@ -465,7 +465,7 @@ END;
 --
 -- 请求脚本加入后**仍是**版本 3：`endpoint_details` 的两列是可空新列（经
 -- `db::ADDED_COLUMNS` 到达），`node_scripts` 是新表（`IF NOT EXISTS` 已覆盖）。
--- bump 版本 = `ensure_current_schema` 删掉每个用户的库，而脚本功能不值得这个代价。
+-- 升版要为每个用户备份并执行一步迁移，而脚本功能不值得这个代价。
 --
 -- `dynamic_variables` 与 `dynamic_variable_cache` 同理：两张都是新表，故仍是版本 3。
 --
@@ -478,8 +478,8 @@ END;
 -- 三列即超时 / 跟随重定向 / 响应体积上限）从建立起就没有任何读者：设置旋钮的现役容器是
 -- `preferences` 表里的 `request_settings` **行**（`db::preferences::keys::REQUEST_SETTINGS`），
 -- 界面与 MCP 侧读写的都是那一行。删掉一张没有读者的表不改变任何一行的可读性，故不需要
--- 版本事件；而 bump 版本会让 `ensure_current_schema` 删掉每个用户的库——为清一张空表赔上
--- 全部项目、环境与资源树。既有文件里的它由 `db::schema::migrate` 在 `SCHEMA_SQL` 之后丢掉。
+-- 版本事件；而升版要为每个用户多留一份备份——为清一张空表不值得。既有文件里的它由
+-- `db::schema::migrate` 在 `SCHEMA_SQL` 之后丢掉。
 -- 版本 4：地址层是「环境 → 模块 → (url, proxy)」——每一格一个模块，格里两个字段是
 -- 后端 api 地址与实际访问地址。`environments.module_base_urls_json` 的形状是
 -- `模块 id → { url, proxy }`。
@@ -500,5 +500,9 @@ END;
 -- 四项都带默认值，经 `db::ADDED_COLUMNS` 到达，旧行读回来是「没有任何默认值、也没停用任何
 -- 上级条目」，故仍是版本 5。
 --
--- 既有库由 `ensure_current_schema` 换新（版本号对不上就删库重建），故没有迁移路径。
+-- 升版流程：改 `db::SCHEMA_VERSION` 与这里的 `PRAGMA user_version`，同时在
+-- `db::migrations::MIGRATIONS` 追加一步（`version` 等于新版本号，`up` 完成形状改动）。
+-- `db::migrations::ensure_current_schema` 先用 `VACUUM INTO` 把库备份到
+-- `<data_dir>/backups/`（只留最近 3 份），再按版本号顺序在 `BEGIN IMMEDIATE` 里执行缺的
+-- 步骤；任何一版没有对应步骤就拒绝打开，原文件不动。
 PRAGMA user_version = 5;

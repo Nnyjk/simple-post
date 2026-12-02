@@ -191,7 +191,7 @@ fn an_older_store_gains_the_script_columns_without_a_version_bump() {
     assert!(got.pre_request_script.is_none());
     assert!(got.test_script.is_none());
 
-    // 版本号没动：bump 会让 `ensure_current_schema` 删掉每个用户的库。
+    // 版本号没动：这两列经 `ADDED_COLUMNS` 到达，不需要迁移步骤。
     let version: i64 = db::with_conn(&pool, |c| {
         Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
     })
@@ -226,7 +226,7 @@ fn an_older_store_gains_the_https_settings_column_without_a_version_bump() {
     let got = db::with_conn(&pool, |c| get(c, "e1")).unwrap();
     assert!(got.tls.is_none());
 
-    // 版本号没动：bump 会让 `ensure_current_schema` 删掉每个用户的库。
+    // 版本号没动：这两列经 `ADDED_COLUMNS` 到达，不需要迁移步骤。
     let version: i64 = db::with_conn(&pool, |c| {
         Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
     })

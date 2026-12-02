@@ -16,7 +16,7 @@
 | [README.md](README.md) | 索引、阅读路径、笔记与权威文档的分工、维护规则 | 所有人 |
 | [01-overview.md](01-overview.md) | 产品定位、三种交付形态与各自入口、技术栈、目录地图、命令速查 | 新人、要跑起来的人 |
 | [02-architecture.md](02-architecture.md) | crate 分层与依赖方向、Tauri/server 拆分、双传输不变量、请求装配双路径、前端分包红线 | 要改任何一侧代码的人 |
-| [03-data-model.md](03-data-model.md) | 全表清单与列、单一 `store.db` 与三种形态的目录落点、WAL、`root_id` 反范式化、id 生成、`SCHEMA_VERSION` 与增列/删库策略 | 改库、加字段、改权限门的人 |
+| [03-data-model.md](03-data-model.md) | 全表清单与列、应用目录里的 `store.db` / `mcp.port` / `logs/` 与三种形态的落点、WAL、`root_id` 反范式化、id 生成、`SCHEMA_VERSION` 与增列/升版备份策略 | 改库、加字段、改权限门的人 |
 | [04-request-pipeline.md](04-request-pipeline.md) | 从草稿到落历史的一条序列（脚本插在哪一步）、两条装配路径、七种请求体形态、鉴权与 multipart、历史快照 | 改请求行为、改预览、查「界面与实发不一致」的人 |
 | [05-mcp.md](05-mcp.md) | JSON-RPC 派发、48 个工具、两道授权门、daemon 端口与 `mcp.port`、stdio 桥 | 改 MCP 工具、接 AI 客户端的人 |
 | [06-dynamic-and-scripts.md](06-dynamic-and-scripts.md) | 动态变量引擎（合并/缓存/single-flight）与 QuickJS 脚本沙箱、脚本链与回滚 | 改变量取值、写脚本、调沙箱的人 |
@@ -42,7 +42,7 @@
 [07-frontend](07-frontend.md) → [02-architecture](02-architecture.md) 的「前端首屏分包红线」→ [04-request-pipeline](04-request-pipeline.md) 里 `prepareRequest` 那段（界面侧组装规则）→ [10-glossary](10-glossary.md)（`surface` / `dirty tab` / `current environment`）。
 产出：知道状态该进哪个 slice、为什么不能顺手 `gsap.from()`、哪些字段必须发给后端。
 
-动手之前先扫一遍 [11-handover-open-issues](11-handover-open-issues.md) 的总表：21 条已核实的文档/注释矛盾都带影响面与建议动作，其中几条（数据目录落点的四处说法与误判删库位置 #20、schema 拒收门的不对称 #7、47/48 工具数 #2）会直接决定你的改法。
+动手之前先扫一遍 [11-handover-open-issues](11-handover-open-issues.md) 的总表：21 条已核实的文档/注释矛盾都带影响面与建议动作，其中几条（schema 拒收门的不对称 #7、47/48 工具数 #2）会直接决定你的改法。
 
 ## 笔记与三份权威文档的分工
 

@@ -6,7 +6,7 @@
 //! 日志可能含凭据与内部地址，故两条路由都**不在** `auth::is_public_path` 名单里：口令
 //! 模式下导出必须带 bearer。
 //!
-//! 桌面端还有一条 [`export_to_disk`]：日志直接落在 `<data_dir>/simple-post/logs/`，
+//! 桌面端还有一条 [`export_to_disk`]：日志直接落在应用目录下的 `logs/`，
 //! 由桌面壳打开所在文件夹。它写的是同一份文本，故同一条鉴权纪律——内容可能含凭据，
 //! 这个入口只给本机 IPC 用，不挂到 REST 上。
 
@@ -16,7 +16,7 @@ use serde::Serialize;
 
 use simple_post_core::error::AppError;
 use simple_post_core::logbuf::{self, LogLevel};
-use simple_post_core::port_file;
+use simple_post_core::paths;
 
 /// 单条前端消息（正文与 detail 各自）的字符上限。渲染进程的报告走同一条 IPC，不设上限
 /// 时一次 `JSON.stringify` 的整份状态能把缓冲区挤掉。
@@ -81,11 +81,6 @@ pub struct LogExportFile {
     pub path: String,
 }
 
-/// 日志目录在任意基准目录下的位置。`base` 是平台数据目录，不带应用段。
-pub fn log_dir_at(base: &Path) -> PathBuf {
-    base.join("simple-post").join("logs")
-}
-
 /// 把一份导出写进 `dir`，返回落盘结果；没有可导出的内容时返回 `None`，此时**不创建**
 /// 目录也不写文件——落一个 0 字节的文件对反馈问题毫无用处。
 pub fn export_to_disk_in(dir: &Path, scope: &str) -> Result<Option<LogExportFile>, AppError> {
@@ -137,10 +132,10 @@ fn write_unique(dir: &Path, file_name: &str, content: &str) -> Result<(String, P
     )))
 }
 
-/// 把一份导出写进数据目录下的 `simple-post/logs/`；目录本身不在这里创建 —— 没有可导出
+/// 把一份导出写进应用目录下的 `logs/`；目录本身不在这里创建 —— 没有可导出
 /// 的内容时连目录都不该出现（见 [`export_to_disk_in`]）。
 pub fn export_to_disk(scope: &str) -> Result<Option<LogExportFile>, AppError> {
-    let dir = log_dir_at(&port_file::data_dir()?);
+    let dir = paths::logs_dir(&paths::data_dir()?);
     export_to_disk_in(&dir, scope)
 }
 

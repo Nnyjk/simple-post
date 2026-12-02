@@ -441,7 +441,7 @@ fn the_whole_map_write_path_runs_the_same_validation() {
 #[test]
 fn the_legacy_single_rewrite_field_is_promoted_to_a_one_item_list() {
     // 旧库的 `module_base_urls_json` 里存的是 `{ url, rewrite }`；读出来必须变成一条规则的列表，
-    // 否则 `SCHEMA_VERSION` 一涨就会删掉用户所有的项目、环境与树。
+    // 否则旧行里的规则会丢掉。
     let cell: ModuleBaseUrl = serde_json::from_str(
         r#"{"url":"http://pay","rewrite":{"from":"/api/pay","to":"/api/demo/pay"}}"#,
     )

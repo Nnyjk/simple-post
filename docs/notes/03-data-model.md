@@ -1,33 +1,33 @@
 # 数据模型
 
 > 适用范围：`crates/simple-post-core/src/db/`（schema、CRUD、事务）、`domain/` 里与落库形状绑定的类型；不涉及前端 store 与 HTTP 层。
-> 权威来源：`crates/simple-post-core/src/db/schema.sql`、`db/schema.rs`、`db/mod.rs`、`db/pool.rs` 及各表 CRUD 文件、`port_file.rs`；三处 `db::init` 调用点（`src-tauri/src/lib.rs`、`crates/simple-post-server/src/lib.rs`、`web_api/serve.rs`）；`AGENTS.md § Key Directories`。
-> 最后核对：2026-11-23（v0.1.41）
+> 权威来源：`crates/simple-post-core/src/db/schema.sql`、`db/schema.rs`、`db/migrations.rs`、`db/mod.rs`、`db/pool.rs` 及各表 CRUD 文件、`crates/simple-post-core/src/paths.rs`、`port_file.rs`；三处 `db::init` 调用点（`src-tauri/src/lib.rs`、`crates/simple-post-server/src/lib.rs`、`web_api/serve.rs`）；`AGENTS.md § Key Directories`。
+> 最后核对：2026-12-02（v0.1.41）
 > 前置阅读：`01-overview.md`
 
 ## 结论
 
-- **默认情形**（三种形态都不给 `--data-dir`、且 `SIMPLE_POST_DATA_DIR` 一致时）全应用只有**一个**库文件，路径恒为**调用方传给 `db::init` 的那个目录** + `store.db`（`db/pool.rs:24-26`，不加任何后缀）。例外是 `serve-web --data-dir D`：它把主进程的库挪到 `D\store.db`，而 daemon 子进程照旧用基准目录那份，于是**两份库互不相干**——细节见本节下面的「数据目录与文件位置（三种形态）」。默认调用方传 `port_registry::data_dir()`：`SIMPLE_POST_DATA_DIR`（非空时）否则 `dirs::data_dir()`，**原样**返回、不带 `simple-post` 段，故 Windows 默认是 `%APPDATA%\store.db`；`mcp.port` 则在 `<同一基准目录>\simple-post\mcp.port`——两者**不同层**。WAL + `foreign_keys=ON` + `busy_timeout=3000`，连接池固定 4 条。读走 `db::with_conn`，写走 `db::with_tx`。
+- **应用目录只有一个真源**（`crates/simple-post-core/src/paths.rs::data_dir`）：`SIMPLE_POST_DATA_DIR` 非空时原样取它，否则 `<dirs::data_dir()>/simple-post`（Windows `%APPDATA%\simple-post`，macOS `~/Library/Application Support/simple-post`，Linux `$XDG_DATA_HOME/simple-post` 或 `~/.local/share/simple-post`）。`store.db`（含 `-wal` / `-shm`）、`mcp.port`、`logs/` 都直接放在这一层，升版后另有 `backups/`。桌面端、`serve-web`、MCP 守护进程与 `simple-post-mcp` 桥都经它解析；`--data-dir D` 表示本次启动的应用目录是 D（容器 `--data-dir /data` 且 `SIMPLE_POST_DATA_DIR=/data`，库、端口文件、日志都在 `/data`）。WAL + `foreign_keys=ON` + `busy_timeout=3000`，连接池固定 4 条。读走 `db::with_conn`，写走 `db::with_tx`。
 - 资源树是**单表多态**：`nodes` 用 `type` 判别 module / collection / endpoint，`endpoint_details` 只装 endpoint 专属列，`node_scripts` 只装 collection 的脚本。项目**不是**节点，由 `root_id` 指名。
-- schema 只增不迁：`SCHEMA_SQL`（`CREATE ... IF NOT EXISTS`）+ `ADDED_COLUMNS`（给既有表补列）+ 打开时 DROP 废弃索引/表 + 动态变量回填。版本号不符的新库（`user_version` > 当前）**报错**，更旧的文件**删库重建**。
+- schema 升版走迁移脚本 + 备份，不删库：`SCHEMA_SQL`（`CREATE ... IF NOT EXISTS`）+ `ADDED_COLUMNS`（给既有表补列）+ 打开时 DROP 废弃索引/表 + 动态变量回填仍是纯增量路径；版本号更高的库（`user_version` > 当前）**报错并保留文件**，更旧的库要求连续迁移步骤链，缺步骤**报错并保留文件**，链齐时先 `VACUUM INTO` 备份到 `backups/` 再逐步执行。
 - 所有主键由 `domain::uid()`（`sp_` + 纳秒 + 进程内计数器）产生；`spec::mint_id(prefix)` 在其上加业务前缀 `proj_` / `mod_` / `col_` / `ep_` / `env_`。
 - 结构化字段一律 JSON-in-TEXT，serde 的形状**就是**线格式：改字段名等于改库内容可读性，必须 bump `SCHEMA_VERSION`（见 `auth_json` 的 v3）。
 
 ### 数据目录与文件位置（三种形态）
 
-`db::init(data_dir)` 只做 `data_dir.join("store.db")`（`db/pool.rs:24-26`），**不**附加后缀；`port_file::port_file_path()` 恒为 `<同一基准目录>/simple-post/mcp.port`（`port_file.rs:61` 是 `base.join("simple-post")`）。故 `store.db` 在基准目录根上，`mcp.port` 在其 `simple-post/` 子目录里——两者**不同层**。
+应用目录由 `paths::data_dir()` 解析：`SIMPLE_POST_DATA_DIR` 非空时原样取它，否则 `<dirs::data_dir()>/simple-post`。`db::init(data_dir)` 只做 `data_dir.join("store.db")`；端口文件固定按 `paths::data_dir()` 落在应用目录的 `mcp.port`；日志在应用目录下的 `logs/`。三者**同一层**。
 
 | 形态 | 传给 `db::init` 的目录 | `store.db`（Windows 默认） | `mcp.port` 文件位置 |
 |---|---|---|---|
-| 桌面（Tauri） | `port_registry::data_dir()` = `SIMPLE_POST_DATA_DIR`（非空时）否则 `dirs::data_dir()`（`src-tauri/src/lib.rs:131,138`） | `%APPDATA%\store.db` | `%APPDATA%\simple-post\mcp.port`（supervisor 写） |
-| serve-web | `--data-dir` 给了就用；否则 `default_data_dir()` = `port_registry::data_dir()`（`cli.rs:92-101`、`web_api/serve.rs:35,120-122`） | `%APPDATA%\store.db`；给了 `--data-dir D` 则是 `D\store.db` | 仍由 supervisor 按 `port_registry::data_dir()` 算：`%APPDATA%\simple-post\mcp.port` |
-| MCP daemon | `port_registry::data_dir()`（`crates/simple-post-server/src/lib.rs:113`）；子进程按环境变量自行解析，`--data-dir` 不会传给它 | `%APPDATA%\store.db` | 由 supervisor 写；独立跑 `mcp` 时自己写（`lib.rs:176-186`） |
+| 桌面（Tauri） | `paths::data_dir()`（`src-tauri/src/lib.rs`） | `%APPDATA%\simple-post\store.db` | `%APPDATA%\simple-post\mcp.port`（supervisor 写） |
+| serve-web | `--data-dir` 给了就用；否则 `default_data_dir()` = `paths::data_dir()`（`cli.rs`、`web_api/serve.rs`） | `%APPDATA%\simple-post\store.db`；给了 `--data-dir D` 则是 `D\store.db` | 仍由 `paths::data_dir()` 算：`%APPDATA%\simple-post\mcp.port` |
+| MCP daemon | `paths::data_dir()`（`crates/simple-post-server/src/lib.rs`）；子进程自行解析，`--data-dir` 不会传给它 | `%APPDATA%\simple-post\store.db` | 由 supervisor 写到 `paths::data_dir()` 目录；独立跑 `mcp` 时自己写 |
 
-macOS / Linux 只是把 `%APPDATA%` 换成 `dirs::data_dir()` 的平台值（`~/Library/Application Support`、`$XDG_DATA_HOME` 或 `~/.local/share`）；`mcp.port` 的完整清单见 `port_file.rs` 文件头。
+macOS / Linux 只是把 `%APPDATA%` 换成 `dirs::data_dir()` 的平台值（`~/Library/Application Support`、`$XDG_DATA_HOME` 或 `~/.local/share`）。旧布局由 `paths::data_dir()` 在首次启动时自动迁移：未设 `SIMPLE_POST_DATA_DIR` 时把平台数据目录根上的 `store.db`、`store.db-wal`、`store.db-shm` 搬进 `<平台数据目录>/simple-post/`；两种布局都把 `<应用目录>/simple-post/{mcp.port,logs}` 上提一层。目标已存在则跳过并保留源文件；搬不动（文件被占用等）时启动失败并报错，不会静默换一份空库。
 
-- **`daemon_supervisor::host_data_dir()` 不是库位置**：它返回 `dirs::data_dir()/simple-post`，只用于填端口记录里的 `data_dir` 字段（`daemon_supervisor.rs:62-65`）；按它去找 `store.db` 会落空。
-- **设 `SIMPLE_POST_DATA_DIR=X` 后两者不同层**：库在 `X\store.db`（连同 `-wal`、`-shm`），端口文件在 `X\simple-post\mcp.port`。按目录备份 / 挪库时只拷 `X` 根会漏 `mcp.port`，只拷 `X\simple-post\` 会漏库。
-- **`--data-dir` 只挪主进程的库**：桌面端不传它；`serve-web --data-dir D` 时只有主进程的 REST 库搬到 `D\store.db`，`daemon_cli_args` 不带数据目录、也不为子进程设 `SIMPLE_POST_DATA_DIR`，故 daemon 子进程仍按环境变量（未设则 `%APPDATA%`）打开**另一份** `store.db`，端口文件也仍在 `%APPDATA%\simple-post\`。要整体搬迁必须设 `SIMPLE_POST_DATA_DIR`，不要只给 `--data-dir`。
+- **`daemon_supervisor::host_data_dir()` 与库位置一致**：桌面端与 daemon 自启动路径下它走 `paths::data_dir()`，端口记录里的 `data_dir` 字段就是库所在的应用目录。
+- **设 `SIMPLE_POST_DATA_DIR=X` 后应用目录就是 `X` 本身**：库在 `X\store.db`（连同 `-wal`、`-shm`），端口文件在 `X\mcp.port`，日志在 `X\logs`；按目录备份时整个 `X` 都在同一个卷里。
+- **`--data-dir` 只改本次 `serve-web` 主进程的应用目录**：daemon 子进程与端口文件仍按 `SIMPLE_POST_DATA_DIR`（未设则默认目录）解析，故 `serve-web --data-dir D` 不带环境变量时主进程与 daemon 仍各用一份库。要整体搬迁就设 `SIMPLE_POST_DATA_DIR`；容器里 ENV 与 `--data-dir` 都写 `/data`，两者一致。
 
 ## 结构
 
@@ -71,10 +71,10 @@ macOS / Linux 只是把 `%APPDATA%` 换成 `dirs::data_dir()` 的平台值（`~/
 
 ### schema 版本策略
 
-- `SCHEMA_VERSION = 5`（`db/mod.rs`），与 `schema.sql` 末尾 `PRAGMA user_version = 5` 必须一致（`schema_version_matches_the_constant` 测试盯着）。
-- `ensure_current_schema`（`db/schema.rs`）在池建立**之前**跑：文件不存在 → 新建；`user_version == 当前` → 放行；`> 当前` → `Validation` 错误（新构建的库不该被旧构建毁掉）；`< 当前` → 删 `store.db`、`-wal`、`-shm` 并重建（留着旧 WAL 会把本该丢掉的数据重放进新库）。
+- 升版是三处同步：`SCHEMA_VERSION` 常量（`db/mod.rs`，当前 5）、`schema.sql` 末尾 `PRAGMA user_version`（`schema_version_matches_the_constant` 测试盯着）、`db/migrations.rs` 的 `MIGRATIONS` 追加一步（当前为空）。
+- `ensure_current_schema`（`db/migrations.rs`）在池建立**之前**跑：文件不存在或 0 字节 → 建库；`user_version == 当前` → 放行；`> 当前` → `Validation` 错误，文件原样保留；`< 当前` → 要求 `found+1..=SCHEMA_VERSION` 的连续步骤链，缺任一步 → `Validation` 错误，文件原样保留。链齐时先 `VACUUM INTO <db 父目录>/backups/store.v{from}.{epoch_ms}.db`（只留最近 3 份），再逐步在 `BEGIN IMMEDIATE` 里执行；事务内重读版本，多进程竞争时后来者跳过，每步提交时写 `PRAGMA user_version`。
 - `migrate` 只服务增量，顺序固定：`drop_obsolete_dynamic_variable_tables`（旧预览形状）→ `add_missing_columns`（`ADDED_COLUMNS`，靠 `PRAGMA table_info` 判重）→ `execute_batch(SCHEMA_SQL)` → `drop_obsolete_request_settings_table` → `drop_obsolete_dynamic_variable_name_index` → `backfill_dynamic_variable_projects`。
-- 新表 / 可空新列 = 追加进 `schema.sql` 或 `ADDED_COLUMNS`，**不** bump；「不能塞进追加可空列」的改动（删列、改名、拆表、改 JSON 字段名）→ bump = 删库。删死表/死索引也是打开时 DROP，不是版本事件。
+- 新表 / 可空新列 = 追加进 `schema.sql` 或 `ADDED_COLUMNS`，**不** bump；「不能塞进追加可空列」的改动（删列、改名、拆表、改 JSON 字段名）→ bump，同时写一条迁移步骤，用户下次启动先备份再执行。删死表/死索引也是打开时 DROP，不是版本事件。
 
 ## 不变量
 

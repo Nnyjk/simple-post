@@ -12,16 +12,28 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 // ── 解析端口 ──────────────────────────────────────────────────────────────
+// 应用目录规则与 `simple_post_core::paths` 一致：SIMPLE_POST_DATA_DIR 非空时它的值
+// 就是应用目录，否则是 <平台数据目录>/simple-post；mcp.port 直接放在应用目录里。
+// 候选顺序：
+//   1. <SIMPLE_POST_DATA_DIR>/mcp.port
+//   2. <平台数据目录>/simple-post/mcp.port
+//   3. <SIMPLE_POST_DATA_DIR>/simple-post/mcp.port（旧布局，仅为兼容保留）
+function platformDataDir() {
+  if (process.platform === 'win32') {
+    return process.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming');
+  }
+  if (process.platform === 'darwin') {
+    return join(homedir(), 'Library', 'Application Support');
+  }
+  return process.env.XDG_DATA_HOME ?? join(homedir(), '.local', 'share');
+}
+
 function portFilePath() {
-  const base =
-    process.env.SIMPLE_POST_DATA_DIR ||
-    (process.platform === 'win32'
-      ? (process.env.APPDATA ?? join(homedir(), 'AppData', 'Roaming'))
-      : (process.env.XDG_DATA_HOME ?? join(homedir(), '.local', 'share')));
-  // `simple-post` 这一段两种基准目录都要拼：Rust 侧的
-  // `simple_post_core::port_file` 是在基准目录**下面**再建一层 `simple-post`，
-  // 设了 SIMPLE_POST_DATA_DIR 时也不例外。少拼这一段就找不到端口文件。
-  return join(base, 'simple-post', 'mcp.port');
+  const env = process.env.SIMPLE_POST_DATA_DIR;
+  const appDir = env || join(platformDataDir(), 'simple-post');
+  const candidates = [join(appDir, 'mcp.port')];
+  if (env) candidates.push(join(env, 'simple-post', 'mcp.port'));
+  return candidates.find(existsSync) ?? candidates[0];
 }
 
 let port = null;

@@ -98,7 +98,7 @@ fn delete_removes_only_the_named_key() {
 
 /// 既有用户的库里**没有**这张表——`schema.sql` 里是 `CREATE TABLE IF NOT EXISTS`，
 /// 所以它由启动时的 `db::migrate` 白得。故重开一个已经有这张表的库不该清掉它：
-/// 为这张表 bump 版本号会让 `ensure_current_schema` 删库。
+/// 为这张表升版要额外写一步迁移，而 `CREATE TABLE IF NOT EXISTS` 已覆盖。
 #[test]
 fn the_table_is_reachable_without_bumping_the_schema_version() {
     let dir: PathBuf = std::env::temp_dir().join(format!(

@@ -1,6 +1,6 @@
-//! `mcp.port` 端口文件：路径解析、记录形状与读写。
+//! `mcp.port` 端口文件：记录形状与读写。路径由 [`crate::paths`] 解析。
 //!
-//! daemon 启动时把一条小 JSON 记录（`mcp.port`）写到平台数据目录。GUI 启动时读它
+//! daemon 启动时把一条小 JSON 记录（`mcp.port`）写到应用目录。GUI 启动时读它
 //! 以发现 daemon 端点；独立的 `simple-post-mcp` 桥接二进制读同一个文件，得知把
 //! JSON-RPC 流量转到哪里。
 //!
@@ -9,12 +9,12 @@
 //! 单向的：`server → core`、`mcp → core`）。规则若各写一遍，两处就会漂——漂了之后
 //! 桥接二进制会连不上一个正在服务的 daemon，而症状离原因很远。
 //!
-//! 端口文件位于平台基准数据目录下的 `simple-post/` 子目录（基准目录不带应用段，由内部统一追加 `simple-post`）：
-//!   * Windows 平台：`%APPDATA%\simple-post\mcp.port`（基准为 `%APPDATA%`）
-//!   * macOS 平台：`~/Library/Application Support/simple-post/mcp.port`（基准为 `~/Library/Application Support`）
-//!   * Linux 平台：`$XDG_DATA_HOME/simple-post/mcp.port`（若未设置则基准为 `~/.local/share`）
+//! 文件直接放在应用目录里：设了 `SIMPLE_POST_DATA_DIR` 就是它，否则是
+//! `<dirs::data_dir()>/simple-post/mcp.port`。
 //!
-//! 测试下用 `SIMPLE_POST_DATA_DIR` 覆盖基准目录，免得单测踩掉真实用户的端口文件。
+//! 读路径在新位置不存在时会再看一眼旧 env 布局的 `<app_dir>/simple-post/mcp.port`：
+//! 只升级了 `simple-post-mcp` 桥接二进制、宿主还没启动过一次时，daemon 的记录还在旧
+//! 位置。该回落只服务这个升级窗口，且不创建任何目录。
 
 use std::path::{Path, PathBuf};
 
@@ -22,51 +22,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::AppError;
 
-/// 数据目录内的注册文件名。导出，好让读它的一方不必重新推导目录结构就能打开
-/// 同一路径。
-pub const FILE_NAME: &str = "mcp.port";
+/// 端口文件名。再导出，读它的一方不必重新推导目录结构就能打开同一路径。
+pub use crate::paths::PORT_FILE_NAME as FILE_NAME;
 
-/// 测试用数据目录覆盖环境变量。设置后 `port_file_path()` 用
-/// `$SIMPLE_POST_DATA_DIR/simple-post/mcp.port` 而非平台默认。
-pub const DATA_DIR_ENV: &str = "SIMPLE_POST_DATA_DIR";
+/// 应用目录覆盖环境变量。再导出，测试与文档引用的是同一个名字。
+pub use crate::paths::DATA_DIR_ENV;
 
-/// 解析基准目录：环境变量覆盖 → `dirs::data_dir()`。返回的路径是容纳
-/// `simple-post/mcp.port` 的父目录。
-fn base_dir() -> Result<PathBuf, AppError> {
-    if let Some(s) = std::env::var_os(DATA_DIR_ENV) {
-        if !s.is_empty() {
-            return Ok(PathBuf::from(s));
-        }
-    }
-    dirs::data_dir().ok_or_else(|| {
-        crate::error::AppError::Io(std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            "platform data_dir is unavailable",
-        ))
-    })
-}
-
-/// 公开：daemon 写数据的目录（`store.db` 落在它下面；`mcp.port` 落在它下面的
-/// `simple-post/` 子目录）。公开是因为 daemon 与 GUI 需要在读它的一方将要打开的同一
-/// 路径下打开 SQLite 池。
-///
-/// 设置 `SIMPLE_POST_DATA_DIR` 时原样返回它；否则回退 `dirs::data_dir()`，**不带**
-/// 任何应用段——`port_file_path_at` 在其下自己 `.join("simple-post")`，再放 `mcp.port`。
-pub fn data_dir() -> Result<PathBuf, AppError> {
-    base_dir()
-}
-
-/// 在任意基准目录下算出端口文件路径。供不想碰用户真实数据目录的测试使用。
-pub fn port_file_path_at(base: &Path) -> Result<PathBuf, AppError> {
-    let dir = base.join("simple-post");
-    std::fs::create_dir_all(&dir).map_err(crate::error::AppError::Io)?;
-    Ok(dir.join(FILE_NAME))
-}
-
-/// `mcp.port` 的绝对路径。必要时创建 `simple-post` 父目录（幂等——全新安装上第一个
-/// 写它的就是 daemon 进程）。
+/// `mcp.port` 的绝对路径。必要时创建应用目录（幂等——全新安装上第一个写它的就是
+/// daemon 进程）。
 pub fn port_file_path() -> Result<PathBuf, AppError> {
-    port_file_path_at(&base_dir()?)
+    let dir = crate::paths::data_dir()?;
+    Ok(crate::paths::port_file_path(&dir))
 }
 
 /// 端口文件里的那条记录：形状 + 它自己的时间戳 + 它服务的配置的指纹。
@@ -185,10 +151,19 @@ pub fn read() -> Option<PortRecord> {
 
 /// 读端口文件里的端口号。读它的一方（桥接二进制）只需要这一个数。
 ///
-/// 与 [`read_entry`] 的差别有两处：它**不**创建 `simple-post` 父目录（读路径不该在
-/// 用户的磁盘上留下目录），它也只取端口号，不关心别的字段。
+/// 新路径不存在时回落旧 env 布局的 `<app_dir>/simple-post/mcp.port`——只升级桥接
+/// 二进制、宿主还没启动过时，daemon 的记录还在旧位置。默认布局下两者是同一路径。
+/// 与 [`read_entry`] 不同，它**不**创建任何目录。
 pub fn read_port() -> Option<u16> {
-    let path = base_dir().ok()?.join("simple-post").join(FILE_NAME);
+    read_port_at(&crate::paths::data_dir_readonly().ok()?)
+}
+
+/// [`read_port`] 的目录化版本：按 [`crate::paths::port_file_candidates`] 的顺序找
+/// 第一个存在的文件。第一个存在但读不出或解析失败时返回 `None`，不再往下找。
+pub(crate) fn read_port_at(dir: &Path) -> Option<u16> {
+    let path = crate::paths::port_file_candidates(dir)
+        .into_iter()
+        .find(|path| path.exists())?;
     let bytes = std::fs::read(path).ok()?;
     parse_entry(&bytes).ok().map(|entry| entry.record.port)
 }
@@ -201,3 +176,11 @@ pub fn now_secs() -> u64 {
         .map(|d| d.as_secs())
         .unwrap_or(0)
 }
+
+// -------------------------------------------------------------------------
+// 测试
+// -------------------------------------------------------------------------
+
+#[cfg(test)]
+#[path = "port_file_test.rs"]
+mod tests;
