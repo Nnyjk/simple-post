@@ -1,6 +1,6 @@
 //! MCP HTTP daemon 的端口注册表。
 //!
-//! daemon 启动时把一条小 JSON 记录（`mcp.port`）写到平台数据目录。GUI 启动时读它
+//! daemon 启动时把一条小 JSON 记录（`mcp.port`）写到应用目录。GUI 启动时读它
 //! 以发现 daemon 端点；独立的 `simple-post-mcp` 桥接二进制读同一个文件，得知把
 //! JSON-RPC 流量转到哪里。
 //!
@@ -19,7 +19,8 @@
 //!   * `proc` —— 进程表探测与按 PID 强杀。
 //!   * `health` —— `/mcp/healthz` 存活探测。
 //!
-//! 路径解析与记录形状由 core 提供，见 [`simple_post_core::port_file`]。
+//! 路径解析与目录规则由 `simple_post_core::paths` 提供，记录形状由
+//! `simple_post_core::port_file` 提供。
 
 mod claim;
 mod health;
@@ -31,10 +32,10 @@ pub use claim::{write, write_with_fingerprint};
 pub use health::healthz;
 pub use proc::{is_pid_alive, terminate_pid};
 
-// 路径与记录形状来自 core（原因见文件头的说明）。这里再导出一次，
+// 记录形状来自 core（原因见文件头的说明）。这里再导出一次，
 // `crate::port_registry::PortRecord` 这条路径在两个 crate 里都解析得到。
 pub use simple_post_core::port_file::{
-    data_dir, now_secs, parse_entry, port_file_path, serialize_entry, PortEntry, PortRecord,
+    now_secs, parse_entry, port_file_path, serialize_entry, PortEntry, PortRecord,
     CONFIG_FINGERPRINT_KEY, DATA_DIR_ENV, FILE_NAME,
 };
 

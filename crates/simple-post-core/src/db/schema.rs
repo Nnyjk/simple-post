@@ -1,12 +1,8 @@
-//! 磁盘布局：`SCHEMA_SQL` 的执行、增量补列、旧库替换判定。
+//! 磁盘布局：`SCHEMA_SQL` 的执行与增量补列；版本判定在 `db::migrations`。
 
-use std::path::{Path, PathBuf};
-
-use rusqlite::{params, Connection, OpenFlags};
+use rusqlite::{params, Connection};
 
 use crate::error::AppError;
-
-use super::SCHEMA_VERSION;
 
 /// 执行内嵌 `schema.sql`，把既有库补到当前列集，再修复旧布局写的行。幂等，每次启动可调。
 ///
@@ -36,8 +32,8 @@ pub fn migrate(conn: &mut Connection) -> Result<(), AppError> {
 /// - 它是单例行（`CHECK id=1`），三列是超时 / 跟随重定向 / 响应体积上限，但从建立起就没有任何
 ///   一行被写进去、也没有任何读者。请求旋钮的现役容器是 `preferences` 表里的
 ///   `request_settings` **行**（[`crate::db::preferences::keys::REQUEST_SETTINGS`]）。
-/// - **刻意不 bump `SCHEMA_VERSION`**：删一张没人读的表不改变任何一行的可读性，而 bump 版本会让
-///   [`ensure_current_schema`] 删掉每个用户的库。做法与 [`drop_obsolete_dynamic_variable_tables`]
+/// - **刻意不 bump `SCHEMA_VERSION`**：删一张没人读的表不改变任何一行的可读性，而升版要求
+///   一条迁移步骤并为每个用户多留一份备份。做法与 [`drop_obsolete_dynamic_variable_tables`]
 ///   同源：打开时丢掉。
 /// - **只丢这一张表**：`preferences` 表本身不能碰，请求旋钮就住在它里面。
 fn drop_obsolete_request_settings_table(conn: &mut Connection) -> Result<(), AppError> {
@@ -138,8 +134,8 @@ fn backfill_dynamic_variable_projects(conn: &mut Connection) -> Result<(), AppEr
 /// `CREATE TABLE IF NOT EXISTS` 对已存在的表是空操作，后加的列因此永远到不了已有文件；在此补列
 /// 是那些文件唯一的补救途径。幂等性靠问 SQLite 而非记账：已存在的列被跳过。
 ///
-/// **刻意不 bump `SCHEMA_VERSION`**：它不是迁移计数器，[`ensure_current_schema`] 遇到不匹配会
-/// **删库**——一个只是拓宽表的补丁版本会清空所有用户的项目、环境与资源树。
+/// **刻意不 bump `SCHEMA_VERSION`**：它不是迁移计数器，纯增量的补列走这里就够了；升版要在
+/// `db::migrations::MIGRATIONS` 追加一步，每个用户因此多一次备份与执行。
 ///
 /// 每一项后面都写了旧行读回来的等价语义（`test_script` 与相邻的 `pre_request_script` 共用一条）。
 const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
@@ -311,69 +307,6 @@ fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool
         }
     }
     Ok(false)
-}
-
-/// 把磁盘上的库升到 [`SCHEMA_VERSION`]，版本不符则替换。返回 `true` 表示文件已被删除、
-/// 将重建，由调用方告知数据丢失。
-///
-/// **没有迁移路径。** 本项目还没有发布给真实用户，为真实用户写数据迁移框架不划算；版本号之前的
-/// 三表布局（`modules` / `collections` / `endpoints`）文件直接替换而非升级。
-pub(super) fn ensure_current_schema(db_path: &Path) -> Result<bool, AppError> {
-    if !db_path.exists() {
-        // 全新安装——`migrate` 会创建文件并写入版本号。
-        return Ok(false);
-    }
-    let found = read_user_version(db_path)?;
-    if found == SCHEMA_VERSION {
-        return Ok(false);
-    }
-    if found > SCHEMA_VERSION {
-        // 文件来自**更新**的构建。重建会毁掉本构建无权毁掉的数据。
-        return Err(AppError::Validation(format!(
-            "database at {} is schema v{found}, but this build only understands \
-             v{SCHEMA_VERSION}. Update Simple Post, or point \
-             SIMPLE_POST_DATA_DIR somewhere else to start a separate workspace.",
-            db_path.display()
-        )));
-    }
-    remove_db_files(db_path)?;
-    Ok(true)
-}
-
-/// 不取写锁地读 `PRAGMA user_version`。
-/// 刻意只读打开：`init` 在池存在之前调用，读写句柄会创建我们正要决定是否删除的文件。
-fn read_user_version(db_path: &Path) -> Result<i64, AppError> {
-    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    Ok(conn.query_row("PRAGMA user_version", [], |r| r.get(0))?)
-}
-
-/// 删除数据库及其 WAL 附属文件。附属文件不是可选清理：留着 `store.db-wal` 而 `migrate`
-/// 重建了新 `store.db`，SQLite 会把旧 write-ahead log 重放进新文件——「干净」的重建于是
-/// 带回了本该丢掉的数据。
-pub(super) fn remove_db_files(db_path: &Path) -> Result<(), AppError> {
-    for suffix in ["", "-wal", "-shm"] {
-        let path = if suffix.is_empty() {
-            db_path.to_path_buf()
-        } else {
-            let mut name = db_path.as_os_str().to_os_string();
-            name.push(suffix);
-            PathBuf::from(name)
-        };
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            // 别的进程可能先清过了，或打开失败时附属文件本就不存在。都无妨。
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            // Windows 上「文件被另一进程占用」就长这样——第二个 `serve-web` 或残留的
-            // daemon 还握着句柄。宁可大声失败，也不要重建一半。
-            Err(e) => {
-                return Err(AppError::Io(std::io::Error::new(
-                    e.kind(),
-                    format!("cannot remove {}: {e}", path.display()),
-                )))
-            }
-        }
-    }
-    Ok(())
 }
 
 // 内嵌静态资源：`include_str!` 使 schema 变更参与 `cargo build` 的重编判定。

@@ -31,11 +31,11 @@ npm run check
 
 ### 1. 改 schema 前先想清楚要不要 bump `SCHEMA_VERSION`
 
-`ensure_current_schema` 在版本号变化时会**删掉每个用户的整个 store.db**。新增字段一律走 `db::schema::ADDED_COLUMNS`（加法式），`db::migrate` 负责把新列补进既有文件——**纯增量改动不 bump 版本号**，正是这个原因。
+`SCHEMA_VERSION` 一涨，每个用户下次启动都会先 `VACUUM INTO` 备份到 `backups/` 再执行迁移步骤。新增字段一律走 `db::schema::ADDED_COLUMNS`（加法式），`db::migrate` 负责把新列补进既有文件——**纯增量改动不 bump 版本号**，正是这个原因。
 
-反过来，**表达不成「加一个带默认值的可空列」的改动就是一次 bump**，而 bump 会删掉用户的项目、环境与资源树。删列等于重建表，等于 bump；删一张没人读的表不用 bump——那种表在打开时丢掉即可。
+反过来，**表达不成「加一个带默认值的可空列」的改动就是一次 bump**：要同时改 `SCHEMA_VERSION`、`schema.sql` 末尾的 `PRAGMA user_version`，并在 `db::migrations::MIGRATIONS` 追加一步；缺这一步时旧库被拒绝打开、文件原样保留。删列等于重建表，等于 bump；删一张没人读的表不用 bump——那种表在打开时丢掉即可。
 
-出处：`AGENTS.md` → *A `SCHEMA_VERSION` bump replaces the store*。
+出处：`AGENTS.md` → *schema 升版走迁移脚本 + 备份*。
 
 ### 2. MCP 双闸 fail-closed
 

@@ -56,13 +56,18 @@ pub(crate) use reap::TeardownTarget;
 #[cfg(feature = "gui")]
 use watcher::watch_exit;
 
-/// Tauri 形态使用的主机侧数据目录——它没有数据目录参数可传。须与 daemon 子进程
-/// 自行推导出的结果一致；`serve-web` 形态显式传自己的。
+/// Tauri 形态使用的主机侧应用目录——它没有数据目录参数可传。须与 daemon 子进程
+/// 自行推导出的结果一致（同一个 `paths::data_dir()`）；`serve-web` 形态显式传自己的。
 #[cfg(feature = "gui")]
 fn host_data_dir() -> String {
-    dirs::data_dir()
-        .map(|p| p.join("simple-post").display().to_string())
-        .unwrap_or_default()
+    match simple_post_core::paths::data_dir() {
+        Ok(dir) => dir.display().to_string(),
+        // 解析失败（平台数据目录缺失）时保持旧行为：留空字符串，由子进程自己报错。
+        Err(e) => {
+            tracing::warn!(target: "daemon_supervisor", "cannot resolve data dir: {e:?}");
+            String::new()
+        }
+    }
 }
 
 /// 新拉起的子进程在共享 spawn 路径返回后还需要 host 提供的东西。

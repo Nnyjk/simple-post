@@ -2,18 +2,15 @@
 
 use std::path::Path;
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 
-use super::schema::remove_db_files;
 use super::test_helpers::{fresh_empty_pool, fresh_pool, temp_dir};
 use super::*;
 use crate::error::AppError;
 
 /// 种一个形状像版本号之前布局的 `store.db`——三表树、给定的 `user_version`，再加一行，
-/// 使重建可从外部观察。
-/// `legacy_marker` 是当前 `schema.sql` 绝不会创建的表。它是与阶段无关的证据，证明文件是被
-/// **替换**而非就地清空的：断言「新 schema 恰好定义了哪些表」会随布局演进不断变化，而且
-/// 即便重建悄悄复用了旧文件也照样会通过。
+/// 使「拒绝打开、原文件不动」可以从外部观察。
+/// `legacy_marker` 是当前 `schema.sql` 绝不会创建的表：拒绝迁移后它必须仍在、原样可读。
 fn plant_legacy_store(dir: &Path, version: i64) {
     std::fs::create_dir_all(dir).unwrap();
     let conn = Connection::open(dir.join("store.db")).unwrap();
@@ -29,7 +26,7 @@ fn plant_legacy_store(dir: &Path, version: i64) {
     )
     .unwrap();
     conn.pragma_update(None, "user_version", version).unwrap();
-    // 在此处 drop，好让句柄在 `init` 试图删除文件之前释放——Windows 上打开的句柄会让删除失败。
+    // 句柄随函数返回释放：Windows 上未关闭的句柄会让 `init` 之后的快照拿不到一致状态。
 }
 
 #[test]
@@ -47,38 +44,42 @@ fn schema_version_matches_the_constant() {
 }
 
 #[test]
-fn init_rebuilds_a_legacy_store() {
+fn a_legacy_store_without_a_migration_path_is_refused_and_left_intact() {
     let dir = temp_dir("legacy");
     plant_legacy_store(&dir, 0);
 
-    let pool = init(&dir).expect("init");
+    let err = init(&dir).expect_err("v0 has no migration path to the current version");
+    match &err {
+        AppError::Validation(message) => {
+            assert!(
+                message.contains("store.db"),
+                "the file must be named: {message}"
+            );
+            assert!(
+                message.contains("v0") && message.contains(&format!("v{SCHEMA_VERSION}")),
+                "both ends of the missing path must be named: {message}"
+            );
+        }
+        other => panic!("expected Validation, got {other:?}"),
+    }
 
-    let projects: i64 = with_conn(&pool, |c| {
-        Ok(c.query_row("SELECT COUNT(*) FROM projects", [], |r| r.get(0))?)
-    })
-    .unwrap();
-    assert_eq!(projects, 0, "legacy rows must not survive a rebuild");
-
-    // 旧的 `legacy_marker` 表彻底消失。这就是「文件被替换」的检查：就地清空旧文件会把它留下，
-    // 而本构建必须永远继续理解自己写出的 schema。
-    let still_there: i64 = with_conn(&pool, |c| {
-        Ok(c.query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='legacy_marker'",
-            [],
-            |r| r.get(0),
-        )?)
-    })
-    .unwrap();
-    assert_eq!(
-        still_there, 0,
-        "rebuild must replace the file, not just clear its rows"
+    let db_path = dir.join("store.db");
+    assert!(
+        db_path.exists(),
+        "a refused upgrade must not delete the file"
     );
-
-    let v: i64 = with_conn(&pool, |c| {
-        Ok(c.query_row("PRAGMA user_version", [], |r| r.get(0))?)
-    })
-    .unwrap();
-    assert_eq!(v, SCHEMA_VERSION, "the rebuilt store is stamped current");
+    let conn = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let marker: String = conn
+        .query_row("SELECT note FROM legacy_marker", [], |r| r.get(0))
+        .unwrap();
+    assert!(
+        !marker.is_empty(),
+        "the legacy rows must still be readable after the refusal"
+    );
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 0, "a refused migration must not stamp a version");
 }
 
 #[test]
@@ -118,35 +119,6 @@ fn init_refuses_a_database_from_a_newer_build() {
         dir.join("store.db").exists(),
         "a downgrade must never delete data it does not understand"
     );
-}
-
-#[test]
-fn remove_db_files_takes_the_wal_sidecars_with_it() {
-    let dir = temp_dir("sidecars");
-    std::fs::create_dir_all(&dir).unwrap();
-    for name in ["store.db", "store.db-wal", "store.db-shm"] {
-        std::fs::write(dir.join(name), b"x").unwrap();
-    }
-
-    remove_db_files(&dir.join("store.db")).unwrap();
-
-    for name in ["store.db", "store.db-wal", "store.db-shm"] {
-        assert!(
-            !dir.join(name).exists(),
-            "{name} must be gone — a surviving store.db-wal would be replayed \
-             into the freshly created store.db"
-        );
-    }
-}
-
-#[test]
-fn remove_db_files_tolerates_absent_sidecars() {
-    let dir = temp_dir("no-sidecar");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("store.db"), b"x").unwrap();
-    // 没有 -wal，没有 -shm。别处的打开失败就可能留下这种状态。
-    remove_db_files(&dir.join("store.db")).expect("missing sidecar is not an error");
-    assert!(!dir.join("store.db").exists());
 }
 
 /// 种一个**旧预览形状**的动态变量表：定义属于项目，故表里有 `project_id` 列，
@@ -277,7 +249,7 @@ fn the_obsolete_preview_dynamic_variable_tables_are_replaced_by_the_current_ones
     plant_project_scoped_dynamic_variables(&pool);
     drop(pool);
 
-    // 重新打开同一个库。`SCHEMA_VERSION` 没变，故 `ensure_current_schema` 不删它；
+    // 重新打开同一个库。`SCHEMA_VERSION` 没变，故 `ensure_current_schema` 报 `Current`、不动它；
     // `migrate` 认出旧预览形状并把两张动态变量表丢掉重建。
     let pool = init(&dir).expect("second init");
 
@@ -420,7 +392,7 @@ fn the_obsolete_request_settings_table_is_dropped_on_open() {
     plant_obsolete_request_settings_table(&pool);
     drop(pool);
 
-    // 重新打开同一个库。`SCHEMA_VERSION` 没变，故 `ensure_current_schema` 不删它；
+    // 重新打开同一个库。`SCHEMA_VERSION` 没变，故 `ensure_current_schema` 报 `Current`、不动它；
     // `migrate` 把那张没有人读的表丢掉。
     let pool = init(&dir).expect("second init");
 

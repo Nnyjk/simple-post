@@ -150,7 +150,7 @@ Postman 的环境只变成一个新建的 `Environment` 及其 `variables` 键�
 
 `form` 模式的内容现在是行数组的 JSON 文本，导入器直接产出这个形状（`import/postman/body.rs`），表格与字段禁用状态因此存得下；早期存的是拼好的 urlencoded 串，读的时候仍然认得。
 
-`BodyMode` 新增变体不影响既有 `body_json` 的反序列化。这条改动不许递增 `SCHEMA_VERSION`：版本号一涨，`ensure_current_schema` 会删掉用户的库。
+`BodyMode` 新增变体不影响既有 `body_json` 的反序列化。这条改动不许递增 `SCHEMA_VERSION`：版本号一涨，每个用户下次启动都要先备份再执行迁移步骤。
 
 ## 导出的三个约定
 

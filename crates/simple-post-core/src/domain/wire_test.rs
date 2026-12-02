@@ -55,7 +55,7 @@ fn apikey_location_field_round_trips_without_a_rename() {
 
 /// `endpoint_details.auth_json` 里存着四年来的各代 `AuthConfig` 输出。新增鉴权方式时把
 /// 新变体的字段设成必填，就是 AGENTS.md 记的「`type` → `kind` 改名后旧行读不出来」的
-/// 同一类事故 —— 那次是靠 bump 版本删库才摆脱的。故每加一个 `AuthType` 变体都要过这一遍。
+/// 同一类事故 —— 那次是靠 bump 版本并写迁移步骤才摆脱的。故每加一个 `AuthType` 变体都要过这一遍。
 #[test]
 fn every_auth_config_shape_written_before_today_still_deserialises() {
     for raw in [

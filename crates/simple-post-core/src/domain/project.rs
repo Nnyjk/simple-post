@@ -133,7 +133,7 @@ pub struct ModuleBaseUrl {
 ///
 /// 旧库的 `environments.module_base_urls_json` 里存的是 `{ "url": …, "rewrite": {…} }`；
 /// 直接换字段会让既有 store.db 读不出来。故读的时候把 `rewrite` 提升成单元素列表，使
-/// `SCHEMA_VERSION` 不必上涨（上涨会删库）。
+/// `SCHEMA_VERSION` 不必上涨（升版要给每个用户多做一次备份与迁移）。
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RawModuleBaseUrl {

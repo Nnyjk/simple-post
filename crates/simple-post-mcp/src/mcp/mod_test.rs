@@ -13,9 +13,8 @@ static STATE_COUNTER: AtomicU32 = AtomicU32::new(0);
 /// 文件；只跑 dispatch 与参数解析的快速验证用这个空壳足够。
 ///
 /// **临时目录必须逐次调用唯一。** 用固定的 `simple-post-mcp-test` 会读起来像不相干的
-/// 偶发失败：`db::init` → `ensure_current_schema` 会先删掉它即将替换的 `store.db`，
-/// 而本文件的测试跑在并行线程上，两个调用方抢同一个文件，输的那个在 Windows 上死于
-/// `os error 32`（文件被占用）。
+/// 偶发失败：本文件的测试跑在并行线程上，`db::init` 会打开并迁移同一个 `store.db`，
+/// 两个调用方抢同一个文件，输的那个在 Windows 上死于 `os error 32`（文件被占用）。
 fn test_state() -> Arc<AppState> {
     let id = STATE_COUNTER.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!(

@@ -54,7 +54,7 @@ body:
       label: 这个改动触及以下哪条红线？（可多选，据此决定改动量）
       options:
         - label: 数据结构 / schema
-          description: 新字段必须走 db::ADDED_COLUMNS，不能 bump SCHEMA_VERSION——bump 会删掉每个用户的 store.db。
+          description: 新字段必须走 db::ADDED_COLUMNS，不能 bump SCHEMA_VERSION——bump 会要求每个用户在启动时先备份再迁移。
         - label: MCP 工具注册或权限
           description: 新增工具要同时改 tool_table() 和 REQUIRED_CAPABILITY，且要带上正确的 Capability（Read < Create < Update < Delete < Send）。
         - label: 前后端命令

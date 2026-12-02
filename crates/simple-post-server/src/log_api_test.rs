@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use simple_post_core::logbuf::{self, LogLevel};
 
 use crate::log_api::{
-    append_client_event, export, export_to_disk_in, log_dir_at, redact_credentials, write_unique,
+    append_client_event, export, export_to_disk_in, redact_credentials, write_unique,
     CLIENT_FIELD_LIMIT_CHARS,
 };
 
@@ -234,14 +234,8 @@ fn export_to_disk_writes_the_text_under_the_given_dir() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// 目录规则：基准目录下 `simple-post/logs`，与 `mcp.port` 同源。
-#[test]
-fn log_dir_nests_under_the_app_segment() {
-    assert_eq!(
-        log_dir_at(Path::new("base")),
-        Path::new("base").join("simple-post").join("logs")
-    );
-}
+// `log_dir_at` 已删除：日志目录统一由 `simple_post_core::paths::logs_dir` 解析，
+// 其断言由 core 的 `paths_test::path_helpers_are_pure_joins` 覆盖。
 
 /// 同一秒里导出两次不能互相覆盖：建议文件名只精确到秒，第二次落成 `…-2.txt`。
 ///

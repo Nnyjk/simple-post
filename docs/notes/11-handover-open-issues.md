@@ -34,7 +34,7 @@
 | 17 | `crates/simple-post-interchange/src/commit/mod.rs:70-72` | `ProjectRoot` 文档写「各自新建一个顶层模块。这是资源树里模块唯一的合法位置」 | 源码已注明生产路径仅支持 `CommitTarget::Module`，`ProjectRoot` 仅供内部测试验证顶层模块生成使用 | 让人以为存在「导入到项目根」的公开入口 | 改文档（注明为内部/测试支持）· **已闭环** |
 | 18 | `docker/docker-portainer.yml:70` | 硬编码特定镜像版本（当前 `0.1.38`） | 发布清单只有四份版本号；`docker/docker-compose.yml:26` 的同类写法只是注释 | 升级后 Portainer 栈仍拉旧镜像，且没人会收到提醒 | 改流程（纳入发布清单）· **确认** |
 | 19 | `.github/workflows/release.yml:82` | `tagName: ${{ inputs.tag \|\| format('refs/tags/{0}', github.ref_name) }}` | 发布说明与 `publish-image.yml` 都按裸 `vX.Y.Z` 叙述 | 若 tauri-action 不接受 `refs/tags/` 前缀，draft release 的 tag 会异常 | 需人工确认（跑一次 release 或查上游文档）· **确认事实，兼容性未核实** |
-| 20 | `crates/simple-post-core/src/db/mod.rs:7-8`、`crates/simple-post-server/src/main.rs:50-54`、`crates/simple-post-core/src/port_file.rs:53-55`、`crates/simple-post-server/src/daemon_supervisor.rs:62-65` | 数据目录/`store.db` 落点四处说法不一：`db/mod.rs` 写 Windows 是 `%APPDATA%\store.db`（与默认落点一致，但没提 `--data-dir`）；`server/main.rs` 的 `--data-dir` 文档写默认 `dirs::data_dir()/simple-post`；`port_file.rs` 注释让调用方 `.join("com.simple-post")`，实际代码 join 的是 `"simple-post"`（`:61`）；`host_data_dir()` 返回 `dirs::data_dir()/simple-post` | `db/pool.rs:24-26` + 三个 `db::init` 调用点（`src-tauri/src/lib.rs:138`、`web_api/serve.rs:35`、`server/src/lib.rs:121`）：库 = 传入目录 + `store.db`；`mcp.port` = 同一基准目录 + `simple-post/mcp.port`（`port_file.rs:60-63`）。Windows 默认即 `%APPDATA%\store.db` 与 `%APPDATA%\simple-post\mcp.port` | 按 `%APPDATA%\simple-post` 找库会落空、按它删库会删错位置；`serve-web --data-dir` 只搬主进程的库，daemon 仍读环境变量/`%APPDATA%` | 改注释与文档（不动代码）· **确认** |
+| 20 | `crates/simple-post-core/src/paths.rs` | 数据目录/`store.db` 与 `mcp.port` 的落点曾有四处说法：`%APPDATA%\store.db`、`%APPDATA%\simple-post\mcp.port`、`port_file` 注释里的 `com.simple-post`、`--data-dir` 只搬主进程 | 现在统一经 `paths::data_dir()`：`SIMPLE_POST_DATA_DIR` 或 `<dirs::data_dir()>/simple-post`，库、`mcp.port`、`logs/` 同层；旧布局首次启动自动迁移 | 已不再是矛盾 | **已闭环** |
 | 21 | `AGENTS.md` §Key Directories（`:234` 起）、§Important Files | 文件地图缺条目：`docker/docker-portainer.yml`、`crates-guide.html`、`src/lib/error-text.ts`、`src/hooks/useLocalExpansion.ts`、`.thinkrail/` | `src/hooks/useLocalExpansion.ts`、`.thinkrail/` 与 `docker/` 条目已补入 AGENTS.md | 按地图找文件或 hook 会空手 | 改文档（已基本补齐）· **已闭环** |
 
 ## 修复记录（2026-11-17，注释/文档纠错 + 守卫收口）
@@ -83,7 +83,7 @@
 
 5. **起一次真实服务**：设 `SIMPLE_POST_DATA_DIR` 到临时目录后 `npm run dev:split`，打开 `http://127.0.0.1:5173/`。
    期望：欢迎页正常、能建项目、`/api/projects` 返回 200、设置面板可达。
-   不期望时：先确认 4173 是否真的起来（`/api` 由 Vite 代理过去），再确认数据目录是空的新库而不是用户那份（本构建的 `SCHEMA_VERSION` 更高时会删库重建，见 01 的陷阱）。
+   不期望时：先确认 4173 是否真的起来（`/api` 由 Vite 代理过去），再确认数据目录是空的新库而不是用户那份（旧库会被就地迁移并往 `backups/` 写快照，见 01 的陷阱）。
 
 6. **Rust 全量**：`cargo test --workspace`。
    期望：通过；尤其 `openapi_model_test`（用 `openapiv3` 反序列化自家产物）不能红。

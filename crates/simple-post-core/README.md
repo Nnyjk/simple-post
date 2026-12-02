@@ -6,11 +6,11 @@ Simple Post 的共享底层核心库，提供跨 crate 复用的领域模型、S
 
 ### 负责什么
 - **领域模型（`domain`）**：定义项目、环境、节点、端点、认证配置、OAuth2 结构、动态变量等核心数据类型。
-- **数据库持久化与迁移（`db`）**：管理 SQLite 连接池（`DbPool`）、表结构版本迁移（`schema.rs`）、CRUD 增删改查以及事务辅助函数（`with_tx`）。
+- **数据库持久化与迁移（`db`）**：管理 SQLite 连接池（`DbPool`）、表结构版本迁移（`migrations.rs` 的迁移步骤 + `schema.rs` 的增量补列）、CRUD 增删改查以及事务辅助函数（`with_tx`）。
 - **请求脚本沙箱（`script`）**：基于 QuickJS 的前后置脚本运行时（`send_with_scripts`），有执行时长与内存上限；脚本输出不许进 stdout（MCP 的 JSON-RPC 帧只走 stdout），release 下 panic 即中止进程。
 - **HTTP 执行与变量插值（`http_executor`、`body`、`multipart`、`path_params`、`template`、`tls`、`url`、`oauth2`）**：执行出站 HTTP 请求、按不同模式装配请求体（含 `multipart/form-data` 装配：按路径读盘，或从上传帧取字节）、解析路径参数与 `{{name}}` 模板变量、处理 OAuth2 令牌生命周期与出站 TLS 设置。
 - **权限策略与单接口规范写入（`permissions`、`spec::upsert`）**：管理项目级权限枚举、全局能力策略（`CapabilityPolicy`）以及单接口规范的原子解析与事务性落库。
-- **端口文件契约（`port_file`）**：定义 `mcp.port` 文件的存储路径与数据结构规范（多实例端口竞争、探针探测与生命周期接管由 `simple-post-server` 负责，见 [crates/simple-post-server/README.md](../simple-post-server/README.md)）。
+- **应用目录与端口文件契约（`paths`、`port_file`）**：`paths` 是应用目录的唯一真源（`SIMPLE_POST_DATA_DIR` 或 `<平台数据目录>/simple-post`，`store.db`、`mcp.port`、`logs/` 都在这一层，并负责旧布局迁移）；`port_file` 定义 `mcp.port` 文件的记录形状（多实例端口竞争、探针探测与生命周期接管由 `simple-post-server` 负责，见 [crates/simple-post-server/README.md](../simple-post-server/README.md)）。
 
 ### 不负责什么
 - 不提供任何网络监听服务（无 HTTP/REST 或 MCP 守护进程监听，由 `simple-post-server` 与 `simple-post-mcp` 负责）。
@@ -27,13 +27,14 @@ crates/simple-post-core/
 └── src/
     ├── lib.rs                 # 导出 body / db / domain / dynamic / error /
     │                          # http_executor / inherit / multipart / oauth2 / path_params /
-    │                          # permissions / script / spec / template / tls / url
+    │                          # paths / permissions / script / spec / template / tls / url
     ├── body.rs                # 请求体装配规则：各请求体形态的解析、插值与序列化
     ├── db/                    # SQLite 存储与 CRUD 模块
     │   ├── mod.rs             # 模块入口：init / ping / with_conn / with_tx /
     │   │                      # DbPool / migrate
     │   ├── pool.rs            # 连接池管理与事务辅助函数
-    │   ├── schema.rs          # 数据库迁移：字段补齐与废弃列清理
+    │   ├── migrations.rs      # 版本化迁移：步骤链、备份与 user_version 判定
+    │   ├── schema.rs          # 增量补列与废弃表清理
     │   ├── schema.sql         # 建表 SQL 语句（无初始化数据）
     │   ├── fixtures.json      # 测试用例固件数据（#[cfg(test)]）
     │   ├── test_helpers.rs    # 测试辅助：共享连接池与临时目录构建
@@ -97,6 +98,7 @@ crates/simple-post-core/
     │   ├── token_endpoint.rs  #   令牌端点单次往返请求
     │   └── validate.rs        #   各认证流程必填字段校验
     ├── path_params.rs         # 路径参数识别与替换
+    ├── paths.rs               # 应用目录唯一真源：store.db / mcp.port / logs 与旧布局迁移
     ├── script/                # 请求脚本 JS 沙箱
     │   ├── mod.rs             # 门面与公共接口
     │   ├── prelude.rs         # 定义宿主 API 的内置 JS 引导脚本

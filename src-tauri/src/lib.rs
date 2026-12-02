@@ -23,7 +23,9 @@ pub mod commands;
 #[path = "http_request_test.rs"]
 mod http_request_tests;
 
-pub use simple_post_core::{db, domain, error, http_executor, oauth2, permissions, script, spec};
+pub use simple_post_core::{
+    db, domain, error, http_executor, oauth2, paths, permissions, script, spec,
+};
 pub use simple_post_mcp::{daemon_http, mcp};
 
 // 无头宿主整体转发：用 `pub use` 而非逐个包装函数，`commands/` 才不必因拆 crate 而改。
@@ -132,8 +134,8 @@ pub fn run() {
     use crate::daemon_supervisor::McpDaemonHandle;
 
     // 先于 webview 建好 GUI 自己的 DB pool，`State<DbPool>` 的命令首次 invoke 即可解析。
-    // data_dir 约定与 daemon 相同，SQLite WAL 让两个进程共享同一文件。
-    let data_dir = match crate::port_registry::data_dir() {
+    // 应用目录与 daemon 经同一个 `paths::data_dir()` 解析，SQLite WAL 让两个进程共享同一文件。
+    let data_dir = match crate::paths::data_dir() {
         Ok(d) => d,
         Err(e) => {
             eprintln!("[gui] cannot resolve data dir: {e:?}");

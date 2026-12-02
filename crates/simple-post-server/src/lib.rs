@@ -117,9 +117,9 @@ pub fn run_mcp(
         std::process::exit(2);
     }
 
-    // 与 `port_registry` *完全同样*地解析数据目录，好让 daemon 读写的 SQLite 文件就
-    // 在 proxy 发现的 `mcp.port` 文件旁边。两者一起认 `SIMPLE_POST_DATA_DIR`。
-    let data_dir = match crate::port_registry::data_dir() {
+    // 与 GUI / serve-web 一样经 `paths::data_dir()` 解析：`store.db` 与 `mcp.port` 都
+    // 直接落在同一个应用目录里，桥接二进制才找得到这里写的端口。
+    let data_dir = match simple_post_core::paths::data_dir() {
         Ok(d) => d,
         Err(e) => {
             eprintln!("[mcp] cannot resolve data dir: {e:?}");
