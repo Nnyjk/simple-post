@@ -25,6 +25,20 @@ fn missing_key_returns_none() {
     assert_eq!(got, None);
 }
 
+/// 表读不出来必须报错：只有键不存在才是 `Ok(None)`。
+#[test]
+fn a_missing_table_is_an_error_not_none() {
+    let pool = fresh_pool();
+    db::with_conn(&pool, |c| {
+        c.execute_batch("DROP TABLE preferences")?;
+        Ok(())
+    })
+    .unwrap();
+
+    let got: Result<Option<Theme>, _> = db::with_conn(&pool, |c| get(c, "theme"));
+    assert!(got.is_err(), "表不存在时必须报错，got: {got:?}");
+}
+
 #[test]
 fn set_then_get_round_trips_struct() {
     let pool = fresh_pool();

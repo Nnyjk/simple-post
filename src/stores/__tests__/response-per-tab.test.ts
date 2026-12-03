@@ -89,6 +89,8 @@ const RESPONSE = {
 describe('响应按标签存放', () => {
   it('两个标签各存各的，互不覆盖', () => {
     const store = useAppStore.getState();
+    store.openTab('endpoint', 'e1');
+    store.openTab('endpoint', 'e2');
 
     store.setLastResponse('e1', RESPONSE);
     store.setLastResponse('e2', { ...(RESPONSE as object), status: 500 } as never);
@@ -100,6 +102,7 @@ describe('响应按标签存放', () => {
 
   it('同一个标签的第二次发送换掉上一次响应', () => {
     const store = useAppStore.getState();
+    store.openTab('endpoint', 'e1');
 
     store.setLastResponse('e1', RESPONSE);
     store.setLastResponse('e1', { ...(RESPONSE as object), status: 404 } as never);
@@ -111,6 +114,7 @@ describe('响应按标签存放', () => {
 
   it('换响应就换掉脚本产出——回看历史时它并不存在', () => {
     const store = useAppStore.getState();
+    store.openTab('endpoint', 'e1');
 
     store.setLastScriptOutcome('e1', { logs: [], assertions: [], errors: [], envWrites: [] });
     assert.ok(useAppStore.getState().lastResponses['e1']?.scriptOutcome);
@@ -121,6 +125,7 @@ describe('响应按标签存放', () => {
 
   it('在途标记与响应是同一份状态，但彼此不互相清掉', () => {
     const store = useAppStore.getState();
+    store.openTab('endpoint', 'e1');
 
     store.setRequestPending('e1', true);
     store.setLastResponse('e1', RESPONSE);
@@ -142,6 +147,8 @@ describe('传输进度也挂在标签上', () => {
 
   it('每个标签各存各的，写一个不影响另一个', () => {
     const store = useAppStore.getState();
+    store.openTab('endpoint', 'e1');
+    store.openTab('endpoint', 'e2');
 
     store.setUploadProgress('e1', PROGRESS);
     store.setUploadProgress('e2', { ...PROGRESS, sentBytes: 1 });
@@ -153,6 +160,7 @@ describe('传输进度也挂在标签上', () => {
 
   it('响应落地就把进度清掉，进度条不会停在 100%', () => {
     const store = useAppStore.getState();
+    store.openTab('endpoint', 'e1');
 
     store.setUploadProgress('e1', PROGRESS);
     store.setLastResponse('e1', RESPONSE);
@@ -162,6 +170,7 @@ describe('传输进度也挂在标签上', () => {
 
   it('传 null 只清进度，响应与在途标记都不动', () => {
     const store = useAppStore.getState();
+    store.openTab('endpoint', 'e1');
 
     store.setRequestPending('e1', true);
     store.setLastResponse('e1', RESPONSE);
@@ -289,5 +298,40 @@ describe('删接口与删项目一并回收响应', () => {
     const responses = useAppStore.getState().lastResponses;
     assert.equal(responses['e1'], undefined);
     assert.equal(responses['e2']?.response, RESPONSE);
+  });
+});
+
+describe('标签关掉之后迟到的写入不再把状态补回来', () => {
+  it('四个写入动作对已关的标签都不落键', () => {
+    const store = useAppStore.getState();
+    store.openTab('endpoint', 'e1');
+    store.setLastResponse('e1', RESPONSE);
+    store.closeTab('e1');
+
+    store.setLastResponse('e1', RESPONSE);
+    store.setLastScriptOutcome('e1', null);
+    store.setRequestPending('e1', false);
+    store.setUploadProgress('e1', null);
+
+    assert.equal(useAppStore.getState().lastResponses['e1'], undefined);
+  });
+
+  it('标签还开着时四个动作照常写入', () => {
+    const store = useAppStore.getState();
+    store.openTab('endpoint', 'e1');
+
+    store.setRequestPending('e1', true);
+    store.setUploadProgress('e1', {
+      sentBytes: 1,
+      totalBytes: 2,
+      serverReceivedBytes: null,
+      serverTotalBytes: null,
+    });
+    store.setLastScriptOutcome('e1', null);
+    store.setLastResponse('e1', RESPONSE);
+
+    const state = useAppStore.getState().lastResponses['e1'];
+    assert.equal(state?.response, RESPONSE, '打开着的标签照常收响应');
+    assert.equal(state?.pending, true, 'setLastResponse 保留之前写入的在途标记');
   });
 });

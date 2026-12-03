@@ -14,14 +14,14 @@
 //   错误响应：{"jsonrpc":"2.0","id":N,"error":{"code":N,"message":"..."}}
 //   通知事件：{"jsonrpc":"2.0","method":"...","params":{...}}（通知无 id 字段）
 //
-// `tools/list` 的结果先过一遍 `capability::filter_tools` 再写回，客户端看到的
+// `tools/list` 的结果先过一遍 `capability::filter_tools_list` 再写回，客户端看到的
 // 就是「本地档位收窄之后」那份清单。
 
 use std::io::{self, BufRead, Write};
 
 use serde_json::{json, Value};
 
-use crate::capability::{filter_tools, CapabilityOverride};
+use crate::capability::{filter_tools_list, CapabilityOverride};
 use crate::error::ClientError;
 use crate::http_client::{to_rpc_error, WebClient};
 
@@ -73,24 +73,13 @@ pub async fn run(
             let full = client.post_mcp(&frame).await;
             match full {
                 Ok(mut v) => {
-                    if let Some(result) = v.get_mut("result") {
-                        if let Some(tools) = result.get_mut("tools") {
-                            if let Some(arr) = tools.as_array_mut() {
-                                let before = arr.len();
-                                arr.retain(|t| {
-                                    let name = t.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                                    filter_tools(name, cap_override)
-                                });
-                                let after = arr.len();
-                                if before != after {
-                                    let _ = writeln!(
-                                        log,
-                                        "[simple-post-mcp] tools/list filtered: {} -> {} (capability={:?})",
-                                        before, after, cap_override
-                                    );
-                                }
-                            }
-                        }
+                    let removed = filter_tools_list(&mut v, cap_override);
+                    if removed > 0 {
+                        let _ = writeln!(
+                            log,
+                            "[simple-post-mcp] tools/list filtered: -{} (capability={:?})",
+                            removed, cap_override
+                        );
                     }
                     Some(v)
                 }

@@ -12,6 +12,7 @@ import type { PreparedRequest } from './http-build';
 import { COMMANDS, invokeCmd, type CallApiOptions } from './tauri-commands';
 import { percentEncode } from './percent-encode';
 import { wellFormed, wellFormedDeep } from './well-formed';
+import { hasAuthorizationHeader } from './http-build/headers';
 
 /**
  * `AuthConfig.oauth2` 缺省时的渲染形状。库里存着 `'{}'` 这样的默认行，MCP 也可能只写
@@ -39,10 +40,7 @@ export const DEFAULT_OAUTH2: OAuth2Auth = {
 /** query 档的参数名默认值，与 Rust 的 `OAuth2Auth::DEFAULT_TOKEN_PARAM` 同名同值。 */
 const DEFAULT_TOKEN_PARAM = 'access_token';
 
-/** header 大小写不敏感，故查重按小写比；与 `http-build` 的 auth 派生 header 同一规则。 */
-export function hasAuthorizationHeader(headers: ReadonlyArray<readonly [string, string]>): boolean {
-  return headers.some(([k]) => k.toLowerCase() === 'authorization');
-}
+export { hasAuthorizationHeader };
 
 /**
  * 拼 query 位置的 token。键值都过 `percentEncode`：access token 常见 base64url 以外的形态

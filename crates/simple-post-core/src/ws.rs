@@ -29,6 +29,10 @@ use crate::http_executor::{check_url, OutboundPolicy, UrlVerdict};
 /// 建连超时。与 `http_executor` 的总超时不是一回事：WS 建连之后要一直开着。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// 上行队列的容量。写循环跟不上时，无界队列会把待发帧堆在内存里；有界取 256（与下行
+/// 队列同量级），满时 `try_send` 立刻报错而不是让调用方挂住。
+const UPLINK_CAPACITY: usize = 256;
+
 /// 一帧的去向或一条控制指令。
 enum Command {
     Text(String),
@@ -40,15 +44,14 @@ enum Command {
 pub type WsSink = Box<dyn FnMut(WsEvent) -> bool + Send + 'static>;
 
 /// 会话注册表：id 由调用方铸造，`send` / `close` 靠它找到写端。
-static SESSIONS: OnceLock<Mutex<HashMap<String, mpsc::UnboundedSender<Command>>>> = OnceLock::new();
+static SESSIONS: OnceLock<Mutex<HashMap<String, mpsc::Sender<Command>>>> = OnceLock::new();
 
-fn sessions() -> &'static Mutex<HashMap<String, mpsc::UnboundedSender<Command>>> {
+fn sessions() -> &'static Mutex<HashMap<String, mpsc::Sender<Command>>> {
     SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 /// 中毒的锁照样能读能写：里面只是一个 `HashMap`，没有会被打断的复合不变量。
-fn sessions_lock() -> std::sync::MutexGuard<'static, HashMap<String, mpsc::UnboundedSender<Command>>>
-{
+fn sessions_lock() -> std::sync::MutexGuard<'static, HashMap<String, mpsc::Sender<Command>>> {
     sessions().lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -99,17 +102,20 @@ pub fn connect(
     tls: Option<TlsSettings>,
     sink: WsSink,
 ) {
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::channel(UPLINK_CAPACITY);
     let own = tx.clone();
     // 同 id 的旧会话先让位：渲染层重连时沿用同一个 id。旧任务自己握着 `own` 一份强引用，
     // 光把注册表换成新的不会让它的 `recv()` 变成 `None`，故必须显式投一条 `Close`——旧任务
     // 收到后发关闭帧、报一条 `Closed` 再收尾。它的 `finish` 有 `same_channel` 兜着，摘不掉
     // 刚登记的这条。
     if let Some(previous) = sessions_lock().insert(id.clone(), tx) {
-        let _ = previous.send(Command::Close(
-            Some(1000),
-            "会话已被同一 id 的新连接取代".into(),
-        ));
+        let close = Command::Close(Some(1000), "会话已被同一 id 的新连接取代".into());
+        if let Err(mpsc::error::TrySendError::Full(close)) = previous.try_send(close) {
+            // 队列满时不能在这里等：交给后台任务排队，旧会话在写循环腾出空位后收到 `Close`。
+            tokio::spawn(async move {
+                let _ = previous.send(close).await;
+            });
+        }
     }
     tokio::spawn(run_session(
         SessionSpec {
@@ -125,7 +131,7 @@ pub fn connect(
     ));
 }
 
-/// 发送一帧。会话不存在时报 `NotFound`，让调用方知道连接已经不在了。
+/// 发送一帧。会话不存在时报 `NotFound`；上行队列满时报 `Validation`，HTTP 路由据此回 400。
 pub fn send(
     id: &str,
     kind: &str,
@@ -163,9 +169,7 @@ pub fn send(
         .get(id)
         .cloned()
         .ok_or_else(|| AppError::NotFound(format!("websocket session {id}")))?;
-    sender
-        .send(command)
-        .map_err(|_| AppError::NotFound(format!("websocket session {id}")))
+    enqueue(&sender, command, id)
 }
 
 /// 关闭一条会话。`code` 缺席时发一个正常的空关闭帧。
@@ -174,9 +178,20 @@ pub fn close(id: &str, code: Option<u16>, reason: &str) -> Result<(), AppError> 
         .get(id)
         .cloned()
         .ok_or_else(|| AppError::NotFound(format!("websocket session {id}")))?;
-    sender
-        .send(Command::Close(code, reason.to_string()))
-        .map_err(|_| AppError::NotFound(format!("websocket session {id}")))
+    enqueue(&sender, Command::Close(code, reason.to_string()), id)
+}
+
+/// 往会话的上行队列投一条命令：队列满与接收端消失都是明确的错误，不阻塞调用方。
+fn enqueue(sender: &mpsc::Sender<Command>, command: Command, id: &str) -> Result<(), AppError> {
+    match sender.try_send(command) {
+        Ok(()) => Ok(()),
+        Err(mpsc::error::TrySendError::Full(_)) => Err(AppError::Validation(format!(
+            "websocket session {id} 的发送队列已满"
+        ))),
+        Err(mpsc::error::TrySendError::Closed(_)) => {
+            Err(AppError::NotFound(format!("websocket session {id}")))
+        }
+    }
 }
 
 fn emit(sink: &mut WsSink, event: WsEvent) -> bool {
@@ -195,8 +210,8 @@ struct SessionSpec {
 async fn run_session(
     spec: SessionSpec,
     mut sink: WsSink,
-    mut commands: mpsc::UnboundedReceiver<Command>,
-    own: mpsc::UnboundedSender<Command>,
+    mut commands: mpsc::Receiver<Command>,
+    own: mpsc::Sender<Command>,
 ) {
     let SessionSpec {
         id,
@@ -428,7 +443,7 @@ async fn run_session(
 }
 
 /// 从注册表摘掉自己。只有仍是自己那条时才移除，避免把重连后的新会话删掉。
-fn finish(id: &str, own: &mpsc::UnboundedSender<Command>) {
+fn finish(id: &str, own: &mpsc::Sender<Command>) {
     let mut map = sessions_lock();
     // 只有仍是自己那条时才移除：重连沿用同一个 id，旧任务的收尾不能把新会话删掉。
     if map.get(id).is_some_and(|current| current.same_channel(own)) {

@@ -3,11 +3,14 @@ import { Braces, ChevronRight, Copy, KeyRound, Route } from 'lucide-react';
 import { cn, focusRingBare } from '@/lib/utils';
 import { copyText } from '@/lib/clipboard';
 import {
+  MAX_JSON_TREE_ROWS,
+  capTreeRows,
   defaultExpandedPaths,
   flattenTree,
   pairText,
   subtreeJson,
   valueText,
+  type CappedRows,
   type JsonTreeNode,
   type JsonValue,
 } from '@/lib/json-tree';
@@ -77,8 +80,14 @@ export function JsonTreeView({ root, wrap = false, active = true }: JsonTreeView
     [],
   );
 
-  const rows = useMemo(
-    () => (root ? flattenTree(root, (node) => expanded.has(node.path)) : []),
+  const { rows, hidden } = useMemo<CappedRows>(
+    () =>
+      root
+        ? capTreeRows(
+            flattenTree(root, (node) => expanded.has(node.path)),
+            MAX_JSON_TREE_ROWS,
+          )
+        : { rows: [], hidden: 0 },
     [root, expanded],
   );
 
@@ -258,6 +267,11 @@ export function JsonTreeView({ root, wrap = false, active = true }: JsonTreeView
               </div>
             );
           })}
+          {hidden > 0 && (
+            <div data-testid="json-tree-omitted" className="py-0.5 text-faint">
+              还有 {hidden} 行未显示
+            </div>
+          )}
         </div>
       </div>
       <ContextMenu

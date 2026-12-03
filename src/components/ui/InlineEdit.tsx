@@ -133,6 +133,8 @@ export function InlineEdit({
   }, [draft, value, onSave, trim, commitEmpty, request]);
 
   const handleKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    // IME 组合输入期间按 Enter 是上屏候选词，不是提交；跳过这次 keydown，免得把半个词存下来。
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     // 阻止 Enter 冒泡——兄弟组件（如 TagInput）可能绑了 Enter，会把已提交的重命名当成自己的动作。
     if (e.key === 'Enter') {
       e.preventDefault();

@@ -117,3 +117,46 @@ fn parses_wire_form() {
     );
     assert!("garbage".parse::<CapabilityOverride>().is_err());
 }
+
+/// `tools/list` 的信封级过滤：就地删掉档位不放行的工具，并返回被滤掉的条数。
+#[test]
+fn filter_tools_list_prunes_the_tools_array_in_place() {
+    let mut resp = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": {
+            "tools": [
+                { "name": "env_list" },
+                { "name": "env_delete" },
+                { "name": "not_a_registered_tool" }
+            ]
+        }
+    });
+
+    let removed = filter_tools_list(&mut resp, CapabilityOverride::ReadOnly);
+    assert_eq!(removed, 2, "read_only 只该留下 env_list");
+
+    let names = resp["result"]["tools"]
+        .as_array()
+        .expect("tools array")
+        .iter()
+        .map(|t| t["name"].as_str().expect("name"))
+        .collect::<Vec<_>>();
+    assert_eq!(names, vec!["env_list"]);
+}
+
+/// 不是 `tools/list` 形状的帧（错误帧、其他 method）原样放过。
+#[test]
+fn filter_tools_list_ignores_frames_without_a_tools_array() {
+    let mut frame = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "error": { "code": -32601, "message": "method not found" }
+    });
+    let before = frame.clone();
+    assert_eq!(
+        filter_tools_list(&mut frame, CapabilityOverride::ReadOnly),
+        0
+    );
+    assert_eq!(frame, before);
+}

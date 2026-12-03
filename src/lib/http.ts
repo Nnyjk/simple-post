@@ -13,7 +13,7 @@
  *   - URL + init 由 `buildFetchInit` 构造（与 cURL 导出共享的唯一真相）。只发送 URL、header
  *     （元组数组）与 body **字符串**，其余是 JSON 友好的载荷。
  *   - 由调用方的 `signal` 组合出每次调用的 AbortController，并按 `settings.timeoutMs` 定时。
- *     signal 会传给 `invokeCmd`，web 形态下它交给原生 `fetch`；Tauri 形态只 reject JS promise，
+ *     signal 会传给 `invokeCmd`：web 形态交给原生 `fetch`；Tauri 形态忽略它（不 reject），
  *     Rust 里的 `reqwest` 仍跑到底。
  *   - 返回 `ApiResponse`。网络失败、超时与中止都以 `status: 0` 加可区分的 `statusText` 上报。
  *   - 绝不抛异常——`HttpTester` 只把返回的 `ApiResponse` 塞进 store。
@@ -35,7 +35,7 @@ import { COMMANDS, invokeCmd, type CallApiOptions } from './tauri-commands';
 import { sendWithProgress, type HttpTransferProgress } from './http-progress';
 import { buildFetchInit, type PreparedRequest } from './http-build';
 import { applyOAuth2Token, fetchOAuth2Token } from './oauth2';
-import { uploadFiles } from './web-uploads';
+import { forgetUpload, uploadFiles } from './web-uploads';
 import { IS_TAURI_SHELL } from './tauri-commands';
 
 export type { HttpTransferProgress } from './http-progress';
@@ -260,13 +260,16 @@ async function invokeAndMap(
             onProgress ?? (() => {}),
           )
         : await invokeCmd<RustSendOutcome>(COMMANDS.httpRequest, args, options);
+    // 字节已经被后端收走，暂存里的 `File` 只剩占内存：删掉，重发要重新选文件。
+    for (const file of files) forgetUpload(file);
     return { response: envelopeToApiResponse(r.http, input, url), script: r.script ?? null };
   } catch (err) {
     // `invokeCmd` 会 reject 的情形：
     //   - Tauri IPC 失败（如 devtools 没接上）
     //   - serve-web HTTP 非 2xx / 网络不可达
     //   - WEB_ROUTES 缺该命令（只有加了 COMMANDS 却没配对应路由才会发生）
-    //   - 调用方的 AbortSignal 中止（Tauri 形态 reject，web 形态抛 DOMException）
+    //   - web 形态下调用方的 AbortSignal 中止（抛 DOMException）；Tauri 形态忽略 signal，
+    //     不会因中止 reject
     // 中止单独识别，其余都落到通用 Network Error 横幅。
     const name = (err as { name?: string })?.name;
     const msg = (err as Error)?.message ?? String(err);

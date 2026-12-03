@@ -461,6 +461,14 @@ pub(super) async fn tool_endpoint_move(
         simple_post_core::db::nodes::get(c, &a.endpoint_id)
     })?;
     crate::mcp::check_permission(&state.pool, &node.root_id, "endpoint_update").await?;
+    // 目标父决定移动后的归属项目：跨项目时那个项目也得放行，否则一次移动就把
+    // 端点送进了无权写入的项目。
+    let target = simple_post_core::db::with_conn(&state.pool, |c| {
+        simple_post_core::db::nodes::root_id_of(c, &a.new_collection_id)
+    })?;
+    if target != node.root_id {
+        crate::mcp::check_permission(&state.pool, &target, "endpoint_update").await?;
+    }
 
     // 单事务、单行、id 保持不变。
     //

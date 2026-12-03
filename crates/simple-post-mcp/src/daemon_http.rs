@@ -157,6 +157,12 @@ fn entry_matches(pattern: &str, value: &str) -> bool {
     p == "*" || p.eq_ignore_ascii_case(value)
 }
 
+/// 通配绑定（`0.0.0.0` / `::`）不是某个具体主机名：DNS 解析不到它，正常客户端也不会把
+/// 它写进 `Host`。故它不参与「等于配置绑定 host 就放行」的捷径。
+fn is_wildcard_bind(host: &str) -> bool {
+    matches!(host, "0.0.0.0" | "::")
+}
+
 /// 守卫的 `Host` 一半。`None` 直接拒：连 `Host` 都没有的请求，不该由 daemon 去猜。
 pub fn host_permitted(config: &McpHttpConfig, host_header: Option<&str>) -> bool {
     let Some(raw) = host_header else {
@@ -167,8 +173,9 @@ pub fn host_permitted(config: &McpHttpConfig, host_header: Option<&str>) -> bool
         return true;
     }
     // 配置的绑定 host 永远可接受 —— 否则在具名网卡上开 `allow_remote`，它会拒掉
-    // 自己发出的流量。
-    if host == host_name(&config.host) {
+    // 自己发出的流量。通配绑定没有名字可匹配，跳过这条捷径。
+    let bind_host = host_name(&config.host);
+    if !is_wildcard_bind(&bind_host) && host == bind_host {
         return true;
     }
     if !config.allow_remote {

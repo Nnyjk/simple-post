@@ -300,10 +300,11 @@ pub const MAX_REQUEST_BODY_BYTES: usize = 64 * 1024 * 1024;
 /// 超过它就是用户在 json 里塞了不该塞的东西。
 pub(crate) async fn outbound_body(
     input: &HttpRequestInput,
+    timeout_ms: u64,
     uploads: Option<crate::multipart::UploadReceiver>,
 ) -> Result<Option<(crate::multipart::OutboundBody, Option<String>)>, String> {
     let Some(body) = input.body.as_ref() else {
-        reject_extra_uploads(uploads, input.timeout_ms).await?;
+        reject_extra_uploads(uploads, timeout_ms).await?;
         return Ok(None);
     };
     check_body_size(body.len())?;
@@ -339,7 +340,7 @@ pub(crate) async fn outbound_body(
             }
             // 带路径的文件由执行层读盘，上传通道里不该再有任何字节。
             (Some(file), uploads) => {
-                reject_extra_uploads(uploads, input.timeout_ms).await?;
+                reject_extra_uploads(uploads, timeout_ms).await?;
                 Ok(Some((
                     crate::multipart::OutboundBody::from_file(&file)?,
                     None,
@@ -347,17 +348,17 @@ pub(crate) async fn outbound_body(
             }
             // 文件描述读不出来：没有 body，与解析侧「读不出来就没有 body」同一条规则。
             (None, uploads) => {
-                reject_extra_uploads(uploads, input.timeout_ms).await?;
+                reject_extra_uploads(uploads, timeout_ms).await?;
                 Ok(None)
             }
         },
         // 空内容按「没有 body」处理：与 `resolve_body` 的判空同一条规则。
         _ if body.is_empty() => {
-            reject_extra_uploads(uploads, input.timeout_ms).await?;
+            reject_extra_uploads(uploads, timeout_ms).await?;
             Ok(None)
         }
         _ => {
-            reject_extra_uploads(uploads, input.timeout_ms).await?;
+            reject_extra_uploads(uploads, timeout_ms).await?;
             Ok(Some((
                 crate::multipart::OutboundBody::inline(body.as_bytes().to_vec()),
                 None,
@@ -402,7 +403,8 @@ fn check_body_size(bytes: usize) -> Result<(), String> {
 const BOUNDARY_LOOKAHEAD_BYTES: u64 = 4;
 
 /// 流式读取响应体：边读边计数，累计到上限就停，剩下的字节直接丢弃。缓冲区的大小只与上限有关，
-/// 与响应大小无关。`max_bytes == 0` 表示不设上限，整个 body 都要读进来。
+/// 与响应大小无关。`max_bytes == 0` 表示不设上限，整个 body 都要读进来；执行入口已把 0 归一
+/// 成默认值（见 [`effective_limits`]），故生产路径不会走到这一档。
 ///
 /// 读的是**原始字节**，不解码：响应可能是二进制（图片、压缩包），解码会破坏它。解码与
 /// 「文本还是二进制」的判定由 [`split_response_payload`] 做。
@@ -922,6 +924,23 @@ pub(crate) fn describe_reqwest_error(error: &reqwest::Error) -> String {
     text
 }
 
+/// 把 0 归一到用户默认旋钮：0 不是「不设上限」，而是界面或 MCP 把没填的字段当 0 送上来。
+/// 返回本次请求实际使用的（总超时毫秒，响应体上限 KB），上限按 `u32` 饱和。
+pub(crate) fn effective_limits(timeout_ms: u64, max_response_size_kb: u64) -> (u64, u32) {
+    let defaults = crate::domain::RequestSettings::default();
+    let timeout = if timeout_ms == 0 {
+        defaults.timeout_ms
+    } else {
+        timeout_ms
+    };
+    let kb = if max_response_size_kb == 0 {
+        defaults.max_response_size_kb
+    } else {
+        max_response_size_kb
+    };
+    (timeout, kb.min(u64::from(u32::MAX)) as u32)
+}
+
 pub async fn execute_with_uploads(
     input: &HttpRequestInput,
     policy: OutboundPolicy,
@@ -936,13 +955,13 @@ pub async fn execute_with_uploads(
         return HttpResult::err("network", reason);
     }
 
+    let (timeout_ms, max_response_size_kb) =
+        effective_limits(input.timeout_ms, input.max_response_size_kb);
+
     // 每次调用一个 Client，好让 API 保持请求作用域。重定向与 HTTPS 设置的构造抽在
     // `base_client_builder` 里，SSE 流式路径用的是同一份，故两条路不会分叉。
     let client = match base_client_builder(input, policy) {
-        Ok(builder) => match builder
-            .timeout(Duration::from_millis(input.timeout_ms))
-            .build()
-        {
+        Ok(builder) => match builder.timeout(Duration::from_millis(timeout_ms)).build() {
             Ok(c) => c,
             Err(e) => return HttpResult::err("network", format!("client build: {e}")),
         },
@@ -952,7 +971,7 @@ pub async fn execute_with_uploads(
     // 请求体的字节在**建客户端之前**解出来：`content-length` 要的是字节数，而 multipart 的
     // boundary 也要在请求头确定之前生成。读不出文件时报错而不是发一个空 body——那会让服务端
     // 收到一个内容被静默丢掉的请求。
-    let (outbound, multipart_ct) = match outbound_body(input, uploads).await {
+    let (outbound, multipart_ct) = match outbound_body(input, timeout_ms, uploads).await {
         Ok(Some((body, ct))) => (Some(body), ct),
         Ok(None) => (None, None),
         Err(msg) => return HttpResult::err("network", msg),
@@ -1030,7 +1049,7 @@ pub async fn execute_with_uploads(
         .collect();
 
     // 响应体上限。必须在读 body **之前**算好：流式读取要靠它决定读多少就停。
-    let max_bytes = input.max_response_size_kb.saturating_mul(1024);
+    let max_bytes = u64::from(max_response_size_kb).saturating_mul(1024);
 
     // 读取时的上限：缓冲区上限与响应大小无关，超出的部分直接丢弃。
     let raw_body = match read_body_capped_with_progress(

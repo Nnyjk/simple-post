@@ -4,8 +4,9 @@
 //! 暴露其生命周期，并在子进程意外退出时向 renderer 发 `daemon://crashed` 事件。
 //!
 //! 生命周期：`ensure_started` 收养端口文件指向的活 daemon（配置指纹一致时），否则拉起新
-//! 子进程；`forward_stderr` 逐行转发子进程 stderr；`watch_exit` 在非零退出时发
-//! `daemon://crashed`；`stop`（手动 OFF）与 `shutdown`（退出钩子）走同一条 `teardown`，
+//! 子进程；`forward_stderr` 逐行转发子进程 stderr；`watch_exit` 在子进程退出时发
+//! `daemon://crashed`，收养来的 daemon 没有句柄，由 `watch_adopted` 低频探 healthz 得到
+//! 同一结论；`stop`（手动 OFF）与 `shutdown`（退出钩子）走同一条 `teardown`，
 //! 它也终止本监管者只是*收养* 的 daemon（见 `reap::teardown_targets`）；`start` 是手动 ON
 //! 开关且幂等，健康且被跟踪的 daemon 原样返回。
 //!
@@ -14,7 +15,7 @@
 //!
 //! 文件分工（本文件是门面，只持有 spawn 侧与三个 Tauri 绑定）：`status` 生命周期状态与快照
 //! 投影、`state` 每次 spawn 的内部记账、`listen_config` 监听配置行 → 子进程 argv、
-//! `probe` healthz 探测、`reap` 终止侧、`watcher` 退出监视器、`stderr` 日志转发。
+//! `probe` healthz 探测、`reap` 终止侧、`watcher` 退出与探活监视器、`stderr` 日志转发。
 //!
 //! `ensure_started` 与 `ensure_started_with` 必须留在本文件：源码级回归测试按文本扫描它们，
 //! 见 `daemon_supervisor_test.rs`。
@@ -46,7 +47,7 @@ use listen_config::daemon_cli_args;
 use log_buffer::LogBuffer;
 use state::DaemonState;
 use stderr::forward_stderr;
-use watcher::watch_exit_no_app;
+use watcher::{watch_adopted_no_app, watch_exit_no_app};
 // 线格式类型是本模块的公开接口；其余子模块的东西一律只经 `pub(super)` 可见。
 pub use status::{DaemonCrashedPayload, DaemonStatus};
 // 保持 `crate::daemon_supervisor::TeardownTarget` 这条 crate 内路径不变。生产的 lib 构建里没有别的
@@ -54,7 +55,7 @@ pub use status::{DaemonCrashedPayload, DaemonStatus};
 #[allow(unused_imports)]
 pub(crate) use reap::TeardownTarget;
 #[cfg(feature = "gui")]
-use watcher::watch_exit;
+use watcher::{watch_adopted, watch_exit};
 
 /// Tauri 形态使用的主机侧应用目录——它没有数据目录参数可传。须与 daemon 子进程
 /// 自行推导出的结果一致（同一个 `paths::data_dir()`）；`serve-web` 形态显式传自己的。
@@ -70,10 +71,17 @@ fn host_data_dir() -> String {
     }
 }
 
-/// 新拉起的子进程在共享 spawn 路径返回后还需要 host 提供的东西。
-struct PendingWatch {
+/// 监视目标：本进程 spawn 的子进程走 `Child`，收养来的 daemon 没有句柄、只能探 healthz。
+pub(super) enum WatchKind {
+    Child,
+    Adopted { port: u16, bind: String },
+}
+
+/// 共享 spawn 路径交回 host 的监视目标——换了 `AppHandle` 的那层才把它变成后台任务。
+pub(super) struct PendingWatch {
     inner: Arc<Mutex<DaemonState>>,
     pid: u32,
+    kind: WatchKind,
 }
 
 /// [`McpDaemonHandle::ensure_started_with`] 的返回值——唯一的主机无关 spawn 路径。
@@ -87,8 +95,7 @@ struct PendingWatch {
 /// 回归网：`daemon_supervisor_test.rs::the_shared_spawn_path_stays_free_of_tauri`。
 struct Started {
     port: u16,
-    /// 仅在刚拉起新子进程、仍需退出监视器时为 `Some`；复用路径为 `None`
-    /// （没有新进程，也就没有东西可监视）。
+    /// `Some` 表示 host 还需装一台监视器：刚 spawn 的子进程等退出，收养的 daemon 探 healthz。
     watch: Option<PendingWatch>,
 }
 
@@ -100,7 +107,12 @@ impl Started {
         if let Some(w) = self.watch {
             let app = app_handle.clone();
             tokio::spawn(async move {
-                watch_exit(w.inner, app, w.pid).await;
+                match w.kind {
+                    WatchKind::Child => watch_exit(w.inner, app, w.pid).await,
+                    WatchKind::Adopted { port, bind } => {
+                        watch_adopted(w.inner, app, w.pid, port, bind).await
+                    }
+                }
             });
         }
         port
@@ -112,7 +124,12 @@ impl Started {
         let port = self.port;
         if let Some(w) = self.watch {
             tokio::spawn(async move {
-                watch_exit_no_app(w.inner, w.pid).await;
+                match w.kind {
+                    WatchKind::Child => watch_exit_no_app(w.inner, w.pid).await,
+                    WatchKind::Adopted { port, bind } => {
+                        watch_adopted_no_app(w.inner, w.pid, port, bind).await
+                    }
+                }
             });
         }
         port
@@ -199,7 +216,8 @@ impl McpDaemonHandle {
     ///      （daemon 没清理端口文件的场景），指纹不一致或读不出指纹就重启它。
     ///      被收养的 daemon 记 `state.pid` 但 `state.child` 保持 `None`，因为我们从未
     ///      spawn 它、没有 reap 句柄——这对 stop/restart 意味着什么见
-    ///      `reap::teardown_targets`。也不返回监视器：没有子进程句柄可供观察。
+    ///      `reap::teardown_targets`。返回的监视器是 `WatchKind::Adopted`：没有句柄可等，
+    ///      改为低频探 healthz。
     ///   2. 否则释放陈旧文件、申领新端口、spawn 进程、以新 PID 写端口记录（连同这份
     ///      daemon 实际在服务的配置的指纹），并等最多 5s 直到 `/mcp/healthz` 转绿。
     ///   3. 在此启动 stderr 转发器，并返回 `(state, pid)`，由*调用方*据此建自己的
@@ -387,25 +405,35 @@ impl McpDaemonHandle {
             watch: Some(PendingWatch {
                 inner: self.inner.clone(),
                 pid,
+                kind: WatchKind::Child,
             }),
         })
     }
 
     /// 收养一个已经在服务的 daemon：记下它的身份，把状态置为运行中。
     /// 被收养的 daemon 是外部启动的：我们从未 spawn 它，故没有 stderr 管道，界面上的 MCP
-    /// 日志面板在这种情形下是空的。
+    /// 日志面板在这种情形下是空的；退出监视器改用 healthz 探活（没有 `Child` 句柄）。
     async fn adopt(&self, rec: PortRecord) -> Started {
+        let pid = rec.pid;
         let port = rec.port;
+        let bind = rec.bind.clone();
         {
             let mut g = self.inner.lock().await;
-            g.pid = Some(rec.pid);
-            g.port = Some(rec.port);
+            g.pid = Some(pid);
+            g.port = Some(port);
             g.port_record = Some(rec);
             g.status = DaemonStatus::Running;
             g.started_at = Some(Instant::now());
         }
         self.logs.stop_capture();
-        Started { port, watch: None }
+        Started {
+            port,
+            watch: Some(PendingWatch {
+                inner: self.inner.clone(),
+                pid,
+                kind: WatchKind::Adopted { port, bind },
+            }),
+        }
     }
 
     /// 手动 ON 开关（Tauri 形态）。天生幂等：健康且被跟踪的 daemon 原样返回——不 kill、不重拉、

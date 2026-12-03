@@ -24,6 +24,8 @@ const TAB = 'tab-1';
 /** `ui-response` 切片要的最小 store。 */
 function makeUiResponseHarness() {
   const bag = {
+    // 写入按标签过滤：只有开着的标签才收响应与脚本产出。
+    openTabs: [{ id: TAB, kind: 'endpoint' }] as { id: string; kind: string }[],
     lastResponses: {} as Record<
       string,
       { response: unknown; request: unknown; scriptOutcome: unknown; pending: boolean }

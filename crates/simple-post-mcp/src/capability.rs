@@ -17,6 +17,7 @@
 
 use std::str::FromStr;
 
+use serde_json::Value;
 use simple_post_core::permissions::CapabilityPolicy;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,6 +69,27 @@ pub fn filter_tools(name: &str, cap: CapabilityOverride) -> bool {
         Some(required) => cap.policy().satisfies(required),
         None => false,
     }
+}
+
+/// 把一条 `tools/list` 响应里的 `result.tools` 按本地档位就地收窄，返回被滤掉的条数。
+///
+/// stdio 与 http 两个 transport 共用这一个实现：只在某一侧过滤时，另一侧就绕开了
+/// `--capability`，而两边对外的 JSON-RPC 面看起来一样。不是 `tools/list` 形状的响应
+/// （错误帧、其他 method）原样不动，返回 0。
+pub fn filter_tools_list(response: &mut Value, cap: CapabilityOverride) -> usize {
+    let Some(tools) = response
+        .get_mut("result")
+        .and_then(|r| r.get_mut("tools"))
+        .and_then(Value::as_array_mut)
+    else {
+        return 0;
+    };
+    let before = tools.len();
+    tools.retain(|t| {
+        let name = t.get("name").and_then(Value::as_str).unwrap_or("");
+        filter_tools(name, cap)
+    });
+    before - tools.len()
 }
 
 #[cfg(test)]

@@ -16,6 +16,7 @@
 //!
 //! `timeoutMs` 在这里**不是**整次请求的预算：它管建连与块间空闲。一个 SSE 连接可以开着几分
 //! 钟，只要服务端持续发块。`maxResponseSizeKb` 超限时事件流以 `truncated:true` 正常收尾。
+//! 两个旋钮为 0 时按 `RequestSettings::default()` 执行，不是「不设上限」。
 //!
 //! # 取消
 //!
@@ -185,7 +186,10 @@ pub async fn run_with_cancel_and_uploads(
         return;
     }
 
-    let timeout = (input.timeout_ms > 0).then(|| Duration::from_millis(input.timeout_ms));
+    let (timeout_ms, max_response_size_kb) =
+        crate::http_executor::effective_limits(input.timeout_ms, input.max_response_size_kb);
+    // 0 按用户默认旋钮走：0 秒的空闲超时会让每条流立刻收尾。
+    let timeout = Duration::from_millis(timeout_ms);
 
     let mut builder = match base_client_builder(&input, OutboundPolicy::from_env()) {
         Ok(b) => b,
@@ -197,9 +201,7 @@ pub async fn run_with_cancel_and_uploads(
             return;
         }
     };
-    if let Some(t) = timeout {
-        builder = builder.connect_timeout(t);
-    }
+    builder = builder.connect_timeout(timeout);
     let client = match builder.build() {
         Ok(c) => c,
         Err(e) => {
@@ -211,7 +213,7 @@ pub async fn run_with_cancel_and_uploads(
         }
     };
 
-    let (outbound, multipart_ct) = match outbound_body(&input, uploads).await {
+    let (outbound, multipart_ct) = match outbound_body(&input, timeout_ms, uploads).await {
         Ok(Some((body, ct))) => (Some(body), ct),
         Ok(None) => (None, None),
         Err(message) => {
@@ -259,11 +261,8 @@ pub async fn run_with_cancel_and_uploads(
             return;
         }
         sent = async {
-            match timeout {
-                // 建连（或等响应头）超了 `timeoutMs`：与块间空闲同一档收尾。
-                Some(t) => tokio::time::timeout(t, request.send()).await.ok(),
-                None => Some(request.send().await),
-            }
+            // 建连（或等响应头）超了 `timeoutMs`：与块间空闲同一档收尾。
+            tokio::time::timeout(timeout, request.send()).await.ok()
         } => match sent {
             Some(Ok(r)) => r,
             Some(Err(e)) if e.is_timeout() => {
@@ -306,7 +305,7 @@ pub async fn run_with_cancel_and_uploads(
         url: response.url().to_string(),
     });
 
-    let max_bytes = input.max_response_size_kb.saturating_mul(1024);
+    let max_bytes = u64::from(max_response_size_kb).saturating_mul(1024);
     let mut response = response;
     let mut seq: u64 = 0;
     // 已收到的字节：体积上限与 `end.sizeBytes` 都按它算（文本解码可能比字节短或长）。
@@ -316,7 +315,7 @@ pub async fn run_with_cancel_and_uploads(
     let mut pending: Vec<u8> = Vec::new();
 
     loop {
-        if max_bytes > 0 && size >= max_bytes {
+        if size >= max_bytes {
             // 截断点已到：残留的半截字符不再交出去。
             flush_pending(&mut sink, &mut pending, &mut seq, false);
             emit_end(&mut sink, start, size, true, "eof");
@@ -330,13 +329,10 @@ pub async fn run_with_cancel_and_uploads(
                 return;
             }
             next = async {
-                match timeout {
-                    Some(t) => match tokio::time::timeout(t, response.chunk()).await {
-                        Ok(chunk) => Some(chunk.map_err(|e| e.to_string())),
-                        // 块间空闲超了：正常收尾的一档，不是 `error`。
-                        Err(_) => None,
-                    },
-                    None => Some(response.chunk().await.map_err(|e| e.to_string())),
+                match tokio::time::timeout(timeout, response.chunk()).await {
+                    Ok(chunk) => Some(chunk.map_err(|e| e.to_string())),
+                    // 块间空闲超了：正常收尾的一档，不是 `error`。
+                    Err(_) => None,
                 }
             } => next,
         };
@@ -364,13 +360,11 @@ pub async fn run_with_cancel_and_uploads(
         };
 
         // 上限落在这一块的中间时只收到上限为止，然后按正常收尾报 truncated。
-        let (bytes, truncated) = match max_bytes {
-            0 => (chunk.to_vec(), false),
-            cap if size + chunk.len() as u64 >= cap => {
-                let take = (cap - size) as usize;
-                (chunk[..take].to_vec(), true)
-            }
-            _ => (chunk.to_vec(), false),
+        let (bytes, truncated) = if size + chunk.len() as u64 >= max_bytes {
+            let take = (max_bytes - size) as usize;
+            (chunk[..take].to_vec(), true)
+        } else {
+            (chunk.to_vec(), false)
         };
         size += bytes.len() as u64;
         pending.extend_from_slice(&bytes);

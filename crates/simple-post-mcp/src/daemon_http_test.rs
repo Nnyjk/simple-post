@@ -383,3 +383,35 @@ fn test_state() -> AppState {
         started_at: std::time::Instant::now(),
     }
 }
+
+// -------------------------------------------------------------------------
+// 通配绑定不是「配置的绑定 host」
+// -------------------------------------------------------------------------
+
+/// 绑 `0.0.0.0` 时，`Host: 0.0.0.0` 不能借「等于绑定 host」这条捷径通过。
+#[test]
+fn a_wildcard_bind_does_not_whitelist_the_wildcard_host_header() {
+    let cfg = McpHttpConfig {
+        host: "0.0.0.0".into(),
+        allow_remote: true,
+        ..McpHttpConfig::default()
+    };
+    assert!(
+        !host_permitted(&cfg, Some("0.0.0.0")),
+        "Host: 0.0.0.0 撞上了通配绑定，必须被拒"
+    );
+    assert!(
+        host_permitted(&cfg, Some("127.0.0.1:4333")),
+        "回环 Host 不受影响"
+    );
+}
+
+/// 通配绑定下，显式白名单命中的 Host 仍然通过。
+#[test]
+fn a_wildcard_bind_still_accepts_an_allowlisted_host() {
+    let cfg = McpHttpConfig {
+        host: "0.0.0.0".into(),
+        ..remote_with(&["studio.local"])
+    };
+    assert!(host_permitted(&cfg, Some("studio.local:4173")));
+}

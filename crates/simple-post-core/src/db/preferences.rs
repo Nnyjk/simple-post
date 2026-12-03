@@ -4,14 +4,15 @@
 //! 值经 JSON 编码，故 schema 保持扁平——JSON 形状由 [`get`] / [`set`] 上的类型参数决定。
 //! 渲染层即 schema，故此处没有 DB 类型也没有领域类型。
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{de::DeserializeOwned, Serialize};
 
 use crate::error::AppError;
 
 /// 按键读一个偏好。键不存在时为 `Ok(None)`，故调用方无需另发一次「是否存在」的查询就能退回默认值。
 ///
-/// 存下的值对 `T` 而言不是合法 JSON 时为 `AppError::Db`。
+/// 表读不出来（如表不存在）时为 `AppError`：只有「没有这一行」才是 `Ok(None)`。
+/// 存下的值对 `T` 而言不是合法 JSON 时为 `AppError::Serde`。
 pub fn get<T: DeserializeOwned>(conn: &mut Connection, key: &str) -> Result<Option<T>, AppError> {
     let raw: Option<String> = conn
         .query_row(
@@ -19,7 +20,7 @@ pub fn get<T: DeserializeOwned>(conn: &mut Connection, key: &str) -> Result<Opti
             params![key],
             |r| r.get(0),
         )
-        .ok();
+        .optional()?;
     match raw {
         Some(s) => Ok(Some(serde_json::from_str(&s)?)),
         None => Ok(None),
