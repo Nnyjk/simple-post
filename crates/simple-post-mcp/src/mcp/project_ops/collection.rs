@@ -334,15 +334,18 @@ pub(super) async fn tool_collection_move(
         .clone()
         .or_else(|| Some(a.new_module_id.clone()))
         .unwrap_or_default();
-    let source = owning_project(&state.pool, &a.collection_id)?;
-    crate::mcp::check_permission(&state.pool, &source, "collection_move").await?;
-    // 目标父决定移动后的归属项目：跨项目时那个项目也得放行，否则一次移动就把
-    // 整棵子树送进了无权写入的项目。
-    let target = owning_project(&state.pool, &new_parent)?;
-    if target != source {
-        crate::mcp::check_permission(&state.pool, &target, "collection_move").await?;
-    }
+    // 归属与权限都在写事务里读、判：`move_many` 也在同一个事务里读目标父的归属，分成两次
+    // 连接时，另一个写者可以在这中间把父级移走，于是放行的是旧项目而写进的是新项目。
+    let required = simple_post_core::permissions::required_permission("collection_move");
     simple_post_core::db::with_tx(&state.pool, |c| {
+        let source = simple_post_core::db::nodes::root_id_of(c, &a.collection_id)?;
+        simple_post_core::permissions::require(c, &source, required)?;
+        // 目标父决定移动后的归属项目：跨项目时那个项目也得放行，否则一次移动就把
+        // 整棵子树送进了无权写入的项目。
+        let target = simple_post_core::db::nodes::root_id_of(c, &new_parent)?;
+        if target != source {
+            simple_post_core::permissions::require(c, &target, required)?;
+        }
         simple_post_core::db::nodes::move_many(
             c,
             std::slice::from_ref(&a.collection_id),

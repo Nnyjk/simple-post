@@ -36,15 +36,21 @@ pub(super) fn watcher_owns_state(state_pid: Option<u32>, watched_pid: u32) -> bo
 
 /// 纯函数：一次失败的探活是否该把状态翻成 `Crashed`。
 ///
-/// 只在本监视器仍拥有这个 PID 且状态仍是 `Running` 时成立。`stop` / `restart` 会先换掉
-/// pid 或状态，此后到达的探活结果与本次收养无关。
+/// 只在本监视器仍拥有这个 PID 且状态仍是 `Running` / `Unhealthy` 时成立。`stop` / `restart`
+/// 会先换掉 pid 或状态，此后到达的探活结果与本次收养无关；`Unhealthy` 是本监视器自己先
+/// 记下的「不应答但还没判死」，它当然还归本监视器处理。
 pub(super) fn adopted_crash_applies(
     state_pid: Option<u32>,
     status: DaemonStatus,
     watched_pid: u32,
 ) -> bool {
-    watcher_owns_state(state_pid, watched_pid) && status == DaemonStatus::Running
+    watcher_owns_state(state_pid, watched_pid)
+        && matches!(status, DaemonStatus::Running | DaemonStatus::Unhealthy)
 }
+
+/// 连续多少次探活失败才判死。一次不应答不足以判崩溃：本机重启 daemon 时端口会有几秒
+/// 空窗，直接判死会让界面闪一次假崩溃；连续 3 次（约 15 秒）仍不应答才算它停了。
+pub(super) const ADOPTED_PROBE_FAILURES_BEFORE_CRASH: u32 = 3;
 
 /// 低频探 `/mcp/healthz`，直到收养的 daemon 停止应答或状态不再归本监视器。
 /// 返回 `Some(message)` 表示它已把状态翻成 `Crashed`，`message` 供事件文案使用。
@@ -54,6 +60,7 @@ async fn wait_for_adopted_death(
     port: u16,
     bind: &str,
 ) -> Option<String> {
+    let mut misses = 0u32;
     loop {
         sleep(ADOPTED_PROBE_INTERVAL).await;
         {
@@ -65,12 +72,25 @@ async fn wait_for_adopted_death(
         }
         // 探活在锁外做：一次 HTTP 往返不该堵住 `snapshot` 与生命周期动词。
         if port_registry::healthz(port, bind).await {
+            misses = 0;
+            // 探活恢复：一次抖动留下的 `Unhealthy` 收回 `Running`。
+            let mut g = inner.lock().await;
+            if adopted_crash_applies(g.pid, g.status, pid) && g.status == DaemonStatus::Unhealthy {
+                g.status = DaemonStatus::Running;
+                g.last_error = None;
+            }
             continue;
         }
+        misses += 1;
         let mut g = inner.lock().await;
         // 探活期间状态可能已被换掉：锁内按同一判据复核。
         if !adopted_crash_applies(g.pid, g.status, pid) {
             return None;
+        }
+        if misses < ADOPTED_PROBE_FAILURES_BEFORE_CRASH {
+            g.status = DaemonStatus::Unhealthy;
+            g.last_error = Some("adopted daemon stopped answering /mcp/healthz".into());
+            continue;
         }
         g.status = DaemonStatus::Crashed { exit_code: None };
         let message = "adopted daemon stopped answering /mcp/healthz".to_string();
@@ -78,6 +98,7 @@ async fn wait_for_adopted_death(
         g.pid = None;
         g.port = None;
         g.port_record = None;
+        g.monitored_pid = None;
         return Some(message);
     }
 }

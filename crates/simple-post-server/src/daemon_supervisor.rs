@@ -417,8 +417,13 @@ impl McpDaemonHandle {
         let pid = rec.pid;
         let port = rec.port;
         let bind = rec.bind.clone();
+        let already_monitored;
         {
             let mut g = self.inner.lock().await;
+            // 同一个 daemon 被重复收养（两个入口、或收养后又被「启动」）只装一个监视器：
+            // 每多一个就是一条每 5 秒一次的探活循环，且它们的判定互相打不着。
+            already_monitored = g.monitored_pid == Some(pid);
+            g.monitored_pid = Some(pid);
             g.pid = Some(pid);
             g.port = Some(port);
             g.port_record = Some(rec);
@@ -428,11 +433,15 @@ impl McpDaemonHandle {
         self.logs.stop_capture();
         Started {
             port,
-            watch: Some(PendingWatch {
-                inner: self.inner.clone(),
-                pid,
-                kind: WatchKind::Adopted { port, bind },
-            }),
+            watch: if already_monitored {
+                None
+            } else {
+                Some(PendingWatch {
+                    inner: self.inner.clone(),
+                    pid,
+                    kind: WatchKind::Adopted { port, bind },
+                })
+            },
         }
     }
 

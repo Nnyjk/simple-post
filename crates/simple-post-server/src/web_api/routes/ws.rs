@@ -41,7 +41,8 @@ struct CloseOnDrop {
 impl Drop for CloseOnDrop {
     fn drop(&mut self) {
         // 会话可能已经自行收尾（对端关闭、建连失败、重连顶掉），`NotFound` 是正常结局。
-        let _ = ws::close(&self.id, None, "");
+        // 队列满时也得把关闭送到：丢掉的 `Close` 会让会话留在注册表里。
+        ws::close_deferred(&self.id, None, "");
     }
 }
 

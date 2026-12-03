@@ -221,13 +221,13 @@ pub(super) async fn tool_module_move(
     })?;
 
     // 两边都要过门：整棵子树会落进目标项目，源项目的写权限也不该把内容送出去。
-    // 同项目内移动只查一次，两侧是同一个项目。
-    crate::mcp::check_permission(&state.pool, &module.root_id, "module_move").await?;
-    if module.root_id != a.new_project_id {
-        crate::mcp::check_permission(&state.pool, &a.new_project_id, "module_move").await?;
-    }
+    // 同项目内移动只查一次，两侧是同一个项目。判定与写入在同一个事务里（见下），否则
+    // 两次连接之间模块可能被别人挪走，放行的是旧项目而写进的是新项目。
+    let required = simple_post_core::permissions::required_permission("module_move");
 
+    // 同项目内、不动排序：这次调用不写库，只判它本身是否被允许。
     if module.root_id == a.new_project_id && a.new_sort_order.is_none() {
+        crate::mcp::check_permission(&state.pool, &module.root_id, "module_move").await?;
         return Ok(CallToolResult::json(json!({
             "module_id": a.module_id,
             "new_project_id": a.new_project_id,
@@ -236,6 +236,11 @@ pub(super) async fn tool_module_move(
     }
 
     let moved = simple_post_core::db::with_tx(&state.pool, |c| {
+        let source = simple_post_core::db::nodes::root_id_of(c, &a.module_id)?;
+        simple_post_core::permissions::require(c, &source, required)?;
+        if source != a.new_project_id {
+            simple_post_core::permissions::require(c, &a.new_project_id, required)?;
+        }
         simple_post_core::db::nodes::move_to_root(
             c,
             &a.module_id,

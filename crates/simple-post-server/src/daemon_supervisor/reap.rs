@@ -139,7 +139,8 @@ impl McpDaemonHandle {
     ///
     ///   1. **先**在锁外解析出要杀的 PID，并用 `/mcp/healthz` 确认端口记录里的 PID
     ///      仍是 daemon。探活是一次 HTTP 往返，跨着监管者 mutex 跑会把每次状态轮询
-    ///      都堵住；探不通说明 PID 已被复用，此步不发终止信号。
+    ///      都堵住；探不通时：PID 已不在就只释放端口文件，PID 还活着则身份无法确认，
+    ///      直接失败（不杀、也不删端口文件）。
     ///   2. 锁内：先设新状态，再清 `pid` / `port` / `port_record`，并取走子进程
     ///      句柄。先清正是 `watcher_owns_state` 守卫成立的原因：被我们自己那次
     ///      kill 唤醒的退出监视器此后匹配不上，也就无法用 `Crashed` 覆盖此状态。
@@ -161,7 +162,17 @@ impl McpDaemonHandle {
         let adopted_pid = if should_terminate(record_pid, health_ok) {
             record_pid
         } else {
-            if let Some(pid) = record_pid {
+            if let Some(pid) = record_pid.filter(|pid| *pid != 0) {
+                // 记录点名的进程还活着、却不应答 healthz：它可能是一个被复用的 PID，也可能是
+                // 卡住的 daemon。杀它可能误伤，只释放端口文件又会让下一个 daemon 撞上被占的
+                // 端口却报成功。身份无法确认时如实失败，把选择留给用户。
+                if port_registry::is_pid_alive(pid) {
+                    return Err(crate::error::AppError::Validation(format!(
+                        "port record pid {pid} is alive but does not answer /mcp/healthz — \
+                         refusing to kill an unconfirmed process or release its port file; \
+                         end that process and retry"
+                    )));
+                }
                 tracing::warn!(
                     target: "mcp_daemon",
                     "port record pid {pid} does not answer /mcp/healthz — not killing it (pid may be reused)"
@@ -177,6 +188,8 @@ impl McpDaemonHandle {
             g.pid = None;
             g.port = None;
             g.port_record = None;
+            // 上一轮收养的监视器随 pid 一起作废；下一次收养要装一个新的。
+            g.monitored_pid = None;
             (g.child.take(), targets)
         };
 
@@ -218,6 +231,9 @@ impl McpDaemonHandle {
     /// 生命周期 teardown，故应用退出会终止被*收养*的 daemon，而不是任其带着还在的
     /// 端口文件变孤儿。
     pub async fn shutdown(&self) -> Result<(), crate::error::AppError> {
-        self.teardown(DaemonStatus::Stopped).await
+        // 退出钩子尽力而为：一个不应答的 daemon 不该表现成「关不掉的应用」。
+        // 手动 `stop` / `restart` 走同一个 `teardown` 并把错误给调用方。
+        let _ = self.teardown(DaemonStatus::Stopped).await;
+        Ok(())
     }
 }

@@ -218,7 +218,16 @@ export interface UiResponseActions {
 export type UiResponse = UiResponseState & UiResponseActions;
 
 /**
- * 写某个标签的那一份，但**只写还开着的标签**：关标签之后才到达的响应、pending 清理与进度
+ * 标签还在不在：在 `openTabs` 里，或被 `switchProjectTabs` 暂存进了 `projectTabs`。
+ * 换项目只是把标签暂存起来，切回来它还开着；那时仍在途的请求收尾时要把响应写进去。
+ */
+function hasTab(state: AppState, tabId: string): boolean {
+  if (state.openTabs.some((t) => t.id === tabId)) return true;
+  return Object.values(state.projectTabs).some((set) => set.tabs.some((t) => t.id === tabId));
+}
+
+/**
+ * 写某个标签的那一份，但**只写还存在的标签**：关标签之后才到达的响应、pending 清理与进度
  * 事件都落在同一个 id 上，补键会让它重新出现在响应区。返回 `null` 表示这次不写。
  *
  * 标签刚打开、还没发过请求时它没有条目，四个字段从空值起步——否则界面读 `response`
@@ -226,11 +235,11 @@ export type UiResponse = UiResponseState & UiResponseActions;
  */
 function writeTabResponse(
   map: Record<string, EndpointResponseState>,
-  openTabs: ReadonlyArray<{ id: string }>,
+  live: boolean,
   tabId: string,
   patch: (prev: EndpointResponseState) => EndpointResponseState,
 ): Record<string, EndpointResponseState> | null {
-  if (!openTabs.some((t) => t.id === tabId)) return null;
+  if (!live) return null;
   const prev = map[tabId] ?? {
     response: null,
     request: null,
@@ -403,7 +412,7 @@ export const createUiResponse: StateCreator<AppState, [], [], UiResponse> = (set
   // （历史表里不存脚本结果），留着上一次发送的产出只会让人把两件事看成一件。
   setLastResponse: (tabId, resp, request) =>
     set((s) => {
-      const lastResponses = writeTabResponse(s.lastResponses, s.openTabs, tabId, (prev) => ({
+      const lastResponses = writeTabResponse(s.lastResponses, hasTab(s, tabId), tabId, (prev) => ({
         response: resp,
         request: request ?? null,
         scriptOutcome: null,
@@ -416,7 +425,7 @@ export const createUiResponse: StateCreator<AppState, [], [], UiResponse> = (set
     }),
   setUploadProgress: (tabId, progress) =>
     set((s) => {
-      const lastResponses = writeTabResponse(s.lastResponses, s.openTabs, tabId, (prev) => ({
+      const lastResponses = writeTabResponse(s.lastResponses, hasTab(s, tabId), tabId, (prev) => ({
         ...prev,
         uploadProgress: progress,
       }));
@@ -424,7 +433,7 @@ export const createUiResponse: StateCreator<AppState, [], [], UiResponse> = (set
     }),
   setLastScriptOutcome: (tabId, outcome) =>
     set((s) => {
-      const lastResponses = writeTabResponse(s.lastResponses, s.openTabs, tabId, (prev) => ({
+      const lastResponses = writeTabResponse(s.lastResponses, hasTab(s, tabId), tabId, (prev) => ({
         ...prev,
         scriptOutcome: outcome,
       }));
@@ -432,7 +441,7 @@ export const createUiResponse: StateCreator<AppState, [], [], UiResponse> = (set
     }),
   setRequestPending: (tabId, pending) =>
     set((s) => {
-      const lastResponses = writeTabResponse(s.lastResponses, s.openTabs, tabId, (prev) => ({
+      const lastResponses = writeTabResponse(s.lastResponses, hasTab(s, tabId), tabId, (prev) => ({
         ...prev,
         pending,
       }));
