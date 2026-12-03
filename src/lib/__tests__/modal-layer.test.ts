@@ -284,3 +284,18 @@ test('命令面板走 ModalSurface，且键盘处理挂在面板自己身上', (
       '同一个按键会被处理两次。',
   );
 });
+
+test('组合输入期间的 Esc 归输入法，不关面板', () => {
+  // 这个监听挂在捕获阶段，比输入框（命令面板等）冒泡阶段的 `isComposing` 守卫先到：
+  // 不在这里挡，拼音打一半按 Esc 会关掉面板并把搜索内容一起丢掉。
+  const src = stripComments(read(join(SRC, 'components', 'ui', 'modal-surface.tsx')));
+  const esc = src.indexOf("e.key === 'Escape'");
+  assert.ok(esc >= 0, 'ModalSurface 里应当有 Esc 分支');
+  const close = src.indexOf('onOpenChange(false)', esc);
+  assert.ok(close > esc, 'Esc 分支应当在栈顶那层调用 onOpenChange(false)');
+  const branch = src.slice(esc, close);
+  assert.ok(
+    branch.includes('e.isComposing') && branch.includes('e.keyCode === 229'),
+    'Esc 分支必须先挡掉组合输入（isComposing / keyCode 229），再关面板。',
+  );
+});

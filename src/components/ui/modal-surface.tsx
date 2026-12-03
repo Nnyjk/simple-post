@@ -161,6 +161,10 @@ export function ModalSurface({
     const onKeyDown = (e: KeyboardEvent) => {
       const isTop = openSurfaces[openSurfaces.length - 1] === selfRef.current;
       if (e.key === 'Escape') {
+        // 组合输入期间的 Esc 归输入法（取消候选词上下屏），不该关掉面板。这个监听在捕获
+        // 阶段，比输入框上的冒泡阶段守卫先到，故必须在这里先挡：否则拼音打一半按 Esc，
+        // 面板关掉、输入内容一起丢。
+        if (e.isComposing || e.keyCode === 229) return;
         if (!isTop) return;
         e.stopPropagation();
         onOpenChange(false);
