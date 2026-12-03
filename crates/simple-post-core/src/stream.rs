@@ -213,16 +213,24 @@ pub async fn run_with_cancel_and_uploads(
         }
     };
 
-    let (outbound, multipart_ct) = match outbound_body(&input, timeout_ms, uploads).await {
-        Ok(Some((body, ct))) => (Some(body), ct),
-        Ok(None) => (None, None),
-        Err(message) => {
-            sink(StreamEvent::Error {
-                kind: "network".into(),
-                message,
-            });
+    // 校验上传也要能被取消：等一个不会到来的上传分片时最长会等到 `timeoutMs`（归一到 30s），
+    // 那时取消已经到了，不盯着它就得让面板多等这么久才看到 `end{stopped}`。
+    let (outbound, multipart_ct) = tokio::select! {
+        _ = &mut cancelled => {
+            emit_end(&mut sink, start, 0, false, "stopped");
             return;
         }
+        body = outbound_body(&input, timeout_ms, uploads) => match body {
+            Ok(Some((body, ct))) => (Some(body), ct),
+            Ok(None) => (None, None),
+            Err(message) => {
+                sink(StreamEvent::Error {
+                    kind: "network".into(),
+                    message,
+                });
+                return;
+            }
+        },
     };
 
     let mut headers = input.headers.clone();

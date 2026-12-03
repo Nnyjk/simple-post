@@ -1,4 +1,4 @@
-import { useRef, type ReactNode } from 'react';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { gsap, motionSafe, useGSAP } from '@/lib/gsap';
 import { REVEAL_MAX_ROWS, isBulkExpandFresh, revealPlan } from '../tree-motion';
 
@@ -44,6 +44,10 @@ export function TreeChildren({ expanded, children }: { expanded: boolean; childr
   // （没开 `revertOnUpdate`），故由本组件自己撤。
   const stopMotion = useRef<(() => void) | null>(null);
 
+  // 卸载时撤掉最后一次注册的监听。**不**从 `useGSAP` 回调里 `return`：那个返回值会被
+  // context 收作清理函数并一直留到卸载，每展开一次就多留一份引用着那批行的闭包。
+  useEffect(() => () => stopMotion.current?.(), []);
+
   useGSAP(
     () => {
       // 收起分支没有机会交回清理函数：不在这里撤，上一次注册的监听会留到卸载，偏好翻转时
@@ -75,7 +79,6 @@ export function TreeChildren({ expanded, children }: { expanded: boolean; childr
         },
         () => gsap.set(rows, { opacity: 1, y: 0 }),
       );
-      return stopMotion.current;
     },
     { dependencies: [expanded], scope: containerRef },
   );

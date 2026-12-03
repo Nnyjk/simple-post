@@ -181,6 +181,26 @@ pub fn close(id: &str, code: Option<u16>, reason: &str) -> Result<(), AppError> 
     enqueue(&sender, Command::Close(code, reason.to_string()), id)
 }
 
+/// 关闭一条会话，但**保证送达**：队列满时不丢命令，等写循环腾出空位再投。
+///
+/// 收尾路径用它：`CloseOnDrop` 丢不了返回值，若这里像 [`close`] 那样在满队时报错，那条
+/// `Close` 就永远不发了——读循环还在等下一条下行事件，会话于是留在注册表里。
+pub fn close_deferred(id: &str, code: Option<u16>, reason: &str) {
+    let Some(sender) = sessions_lock().get(id).cloned() else {
+        return;
+    };
+    let command = Command::Close(code, reason.to_string());
+    match sender.try_send(command) {
+        Ok(()) | Err(mpsc::error::TrySendError::Closed(_)) => {}
+        Err(mpsc::error::TrySendError::Full(command)) => {
+            // 接收端随后消失时 `send` 直接返回错误，这个任务随之结束。
+            tokio::spawn(async move {
+                let _ = sender.send(command).await;
+            });
+        }
+    }
+}
+
 /// 往会话的上行队列投一条命令：队列满与接收端消失都是明确的错误，不阻塞调用方。
 fn enqueue(sender: &mpsc::Sender<Command>, command: Command, id: &str) -> Result<(), AppError> {
     match sender.try_send(command) {

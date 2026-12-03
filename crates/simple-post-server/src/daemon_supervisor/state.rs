@@ -18,6 +18,9 @@ pub(super) struct DaemonState {
     pub(super) status: DaemonStatus,
     pub(super) started_at: Option<Instant>,
     pub(super) last_error: Option<String>,
+    /// 已经有一个退出监视器在盯着的**被收养** PID。收养是幂等的：重复收养同一个
+    /// daemon 不再多装一个探活循环。spawn 出来的子进程走 `Child::wait`，不占这个格子。
+    pub(super) monitored_pid: Option<u32>,
 }
 
 impl DaemonState {
@@ -30,6 +33,7 @@ impl DaemonState {
             status: DaemonStatus::Stopped,
             started_at: None,
             last_error: None,
+            monitored_pid: None,
         }
     }
 }

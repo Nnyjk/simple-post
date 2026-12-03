@@ -316,6 +316,22 @@ describe('标签关掉之后迟到的写入不再把状态补回来', () => {
     assert.equal(useAppStore.getState().lastResponses['e1'], undefined);
   });
 
+  it('换项目暂存标签期间收尾的写入仍落在该标签上', () => {
+    const store = useAppStore.getState();
+    store.openTab('endpoint', 'e1');
+    store.setRequestPending('e1', true);
+
+    // 切走：标签连同它的在途标记一起被暂存，随后请求才收尾。
+    store.switchProjectTabs('');
+    store.setLastResponse('e1', RESPONSE);
+    store.setRequestPending('e1', false);
+    store.switchProjectTabs('p1');
+
+    const state = useAppStore.getState().lastResponses['e1'];
+    assert.equal(state?.response, RESPONSE, '切走期间到达的响应没有被丢掉');
+    assert.equal(state?.pending, false, '在途标记也收尾了，切回来不会卡在 pending');
+  });
+
   it('标签还开着时四个动作照常写入', () => {
     const store = useAppStore.getState();
     store.openTab('endpoint', 'e1');

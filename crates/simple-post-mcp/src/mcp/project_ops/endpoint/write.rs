@@ -457,24 +457,21 @@ pub(super) async fn tool_endpoint_move(
 ) -> Result<CallToolResult, AppError> {
     let a: EndpointMoveArgs = serde_json::from_value(args)
         .map_err(|e| AppError::Validation(format!("endpoint_move args: {e}")))?;
-    let node = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::nodes::get(c, &a.endpoint_id)
-    })?;
-    crate::mcp::check_permission(&state.pool, &node.root_id, "endpoint_update").await?;
-    // 目标父决定移动后的归属项目：跨项目时那个项目也得放行，否则一次移动就把
-    // 端点送进了无权写入的项目。
-    let target = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::nodes::root_id_of(c, &a.new_collection_id)
-    })?;
-    if target != node.root_id {
-        crate::mcp::check_permission(&state.pool, &target, "endpoint_update").await?;
-    }
-
+    // 归属与权限在写事务里读、判：目标父决定移动后的归属项目，跨项目时那个项目也得放行，
+    // 否则一次移动就把端点送进了无权写入的项目。放在事务里，判定用的归属和写进去的
+    // 归属才是同一个快照。
+    let required = simple_post_core::permissions::required_permission("endpoint_update");
     // 单事务、单行、id 保持不变。
     //
     // 「删掉重建」既会丢数据（中途崩溃 = 端点没了），也会让调用方的 `endpoint_id`
     // 悬空 —— 响应还得告诉它新 id 是什么。`nodes::move_many` 是原地换父级。
     simple_post_core::db::with_tx(&state.pool, |c| {
+        let source = simple_post_core::db::nodes::root_id_of(c, &a.endpoint_id)?;
+        simple_post_core::permissions::require(c, &source, required)?;
+        let target = simple_post_core::db::nodes::root_id_of(c, &a.new_collection_id)?;
+        if target != source {
+            simple_post_core::permissions::require(c, &target, required)?;
+        }
         simple_post_core::db::nodes::move_many(
             c,
             std::slice::from_ref(&a.endpoint_id),

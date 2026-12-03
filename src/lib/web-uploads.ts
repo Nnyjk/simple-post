@@ -23,7 +23,9 @@ export function rememberUpload(file: File): void {
 
 /** 发送成功后释放一个文件的字节：再发同一个文件要重新选，否则暂存会一直带着活句柄。 */
 export function forgetUpload(file: File): void {
-  stash.delete(keyOf(file.name, file.size));
+  // 同名同大小的另一份文件可能在上传期间顶掉了这一格：只删仍是自己那一份的条目。
+  const key = keyOf(file.name, file.size);
+  if (stash.get(key) === file) stash.delete(key);
 }
 
 function fileFor(name: string, size: number): File {

@@ -92,6 +92,21 @@ describe('发送成功后释放字节', () => {
     assert.throws(() => uploadFiles('binary', described), /sent\.bin/);
   });
 
+  it('同名同大小的新文件顶掉旧条目后，旧文件收尾不会把它一并删掉', () => {
+    const sameDesc = JSON.stringify({ name: 'same.bin', size: 5, contentType: '', path: '' });
+    const first = file('same.bin', 'AAAAA');
+    const second = file('same.bin', 'BBBBB');
+    rememberUpload(first);
+    // 上传期间用户又选了一份同名同大小的文件：暂存换成了新的那份。
+    rememberUpload(second);
+    assert.deepEqual(uploadFiles('binary', sameDesc), [second]);
+
+    // 旧文件那次发送到此才成功收尾。
+    forgetUpload(first);
+
+    assert.deepEqual(uploadFiles('binary', sameDesc), [second], '新的那份还在暂存里');
+  });
+
   it('发送失败时保留字节，原样重试仍取得到', () => {
     const kept = file('kept.bin', 'DATA!');
     rememberUpload(kept);

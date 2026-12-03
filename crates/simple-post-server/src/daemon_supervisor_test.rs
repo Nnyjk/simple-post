@@ -16,7 +16,9 @@ use super::*;
 // 这些纯函数住在子模块里，本文件从那里取。
 use super::probe::start_is_noop;
 use super::reap::{should_terminate, teardown_targets};
-use super::watcher::{adopted_crash_applies, watcher_owns_state};
+use super::watcher::{
+    adopted_crash_applies, watcher_owns_state, ADOPTED_PROBE_FAILURES_BEFORE_CRASH,
+};
 
 #[test]
 fn owned_child_is_killed_through_its_handle() {
@@ -145,6 +147,10 @@ fn a_failed_adopted_probe_only_crashes_the_state_it_still_owns() {
         4242
     ));
     assert!(!adopted_crash_applies(None, DaemonStatus::Running, 4242));
+    assert!(
+        adopted_crash_applies(Some(4242), DaemonStatus::Unhealthy, 4242),
+        "a daemon we already flagged unhealthy is still ours to crash"
+    );
     assert!(!adopted_crash_applies(
         Some(43),
         DaemonStatus::Running,
@@ -165,6 +171,27 @@ fn a_failed_adopted_probe_only_crashes_the_state_it_still_owns() {
         DaemonStatus::Crashed { exit_code: None },
         4242
     ));
+}
+
+#[test]
+fn one_missed_probe_does_not_declare_the_adopted_daemon_crashed() {
+    // 本机重启 daemon 时端口有几秒空窗；一次探测失败就翻 `Crashed` 会让界面闪一次假崩溃。
+    // 连续失败到阈值才判死，之前的失败只记 `Unhealthy`，探活恢复后收回 `Running`。
+    const _: () = assert!(
+        ADOPTED_PROBE_FAILURES_BEFORE_CRASH >= 2,
+        "a single miss must not be enough to crash the state"
+    );
+    let src = include_str!("daemon_supervisor/watcher.rs");
+    let body = fn_body(src, "async fn wait_for_adopted_death(")
+        .expect("wait_for_adopted_death must exist in watcher.rs");
+    assert!(
+        body.contains("ADOPTED_PROBE_FAILURES_BEFORE_CRASH"),
+        "the adopted monitor must tolerate transient probe misses:\n{body}"
+    );
+    assert!(
+        body.contains("DaemonStatus::Unhealthy"),
+        "a tolerated miss must show up as `Unhealthy`, not silence:\n{body}"
+    );
 }
 
 #[test]

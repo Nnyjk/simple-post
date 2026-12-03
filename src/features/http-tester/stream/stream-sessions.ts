@@ -207,8 +207,10 @@ export async function startSse(
   };
   const parser = createSseParser();
   const startedAt = Date.now();
-  // 上游截断历史正文用的是同一个旋钮，本地先按它封顶；超出部分服务端反正会裁掉。
-  const bodyLimitKb = resolveBodyLimitKb(store.requestSettings?.maxResponseSizeKb);
+  // 上游截断历史正文用的是同一个旋钮，本地先按它封顶；超出部分服务端反正会裁掉。取的是
+  // 这次请求自己的 `settings`：取 token 那段 await 期间全局旋钮可能已被改掉，而 `args`
+  // 里发出去的是旧值，两边必须一致。
+  const bodyLimitKb = resolveBodyLimitKb(input.settings.maxResponseSizeKb);
   const bodyLimitBytes = bodyLimitKb * 1024;
   const entry: SseEntry = {
     kind: 'sse',
