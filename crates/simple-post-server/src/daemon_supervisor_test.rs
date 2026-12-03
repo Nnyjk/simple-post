@@ -15,7 +15,7 @@
 use super::*;
 // 这些纯函数住在子模块里，本文件从那里取。
 use super::probe::start_is_noop;
-use super::reap::{should_terminate, teardown_targets};
+use super::reap::{record_pid_confirmed, should_terminate, teardown_targets};
 use super::watcher::{
     adopted_crash_applies, watcher_owns_state, ADOPTED_PROBE_FAILURES_BEFORE_CRASH,
 };
@@ -96,6 +96,19 @@ fn a_port_record_pid_is_untouchable_until_healthz_answers() {
     assert!(should_terminate(Some(4242), true));
     assert!(!should_terminate(None, true));
     assert!(!should_terminate(Some(0), true));
+}
+
+#[test]
+fn an_owned_child_is_confirmed_even_when_healthz_is_silent() {
+    // 自己 spawn 的子进程攥着 `Child` 句柄，PID 不会被复用：它卡死到不应答 healthz 时，
+    // 「停止 / 重启」仍必须处理它，否则一个自己管着的进程会变成按不动的。
+    assert!(record_pid_confirmed(Some(4242), Some(4242), false));
+    // 别人的 PID 没应答 healthz 就只是「一个活着的进程」，不是被确认的 daemon。
+    assert!(!record_pid_confirmed(Some(4242), Some(43), false));
+    assert!(!record_pid_confirmed(Some(4242), None, false));
+    // healthz 应答了就是确认的 daemon，跟自己是不是 spawn 的无关。
+    assert!(record_pid_confirmed(Some(4242), None, true));
+    assert!(record_pid_confirmed(Some(4242), Some(43), true));
 }
 
 #[test]
