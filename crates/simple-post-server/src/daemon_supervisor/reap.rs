@@ -28,13 +28,28 @@ pub(crate) struct TeardownTarget {
     pub via_handle: bool,
 }
 
+/// 纯函数：端口记录里的 PID 是否已确认是 daemon 本身。
+///
+/// 记录里的 PID 只说明「写文件那刻它是 daemon」，OS 会复用 PID。两种情形才算确认：
+///
+///   * `/mcp/healthz` 应答了——这个端口上仍是 daemon。
+///   * 记录点名的正是**我们持有 `Child` 句柄**的子进程——句柄在手，PID 不会被复用；
+///     它卡死到不应答 healthz 时，照样要通过句柄收掉，不然「停止/重启」按不动一个
+///     明明由自己管着的进程。
+pub(super) fn record_pid_confirmed(
+    record_pid: Option<u32>,
+    owned_pid: Option<u32>,
+    health_ok: bool,
+) -> bool {
+    health_ok || record_pid.is_some_and(|pid| pid != 0 && owned_pid == Some(pid))
+}
+
 /// 纯函数：端口记录里的 PID 是否真有资格被 `taskkill /F` / `kill -9`。
 ///
-/// 记录里的 PID 只说明「写文件那刻它是 daemon」，OS 会复用 PID；只有 `/mcp/healthz`
-/// 应答过才证明这个端口上仍是 daemon 本身。`health_ok` 为假时 teardown 只释放端口文件，
-/// 不发终止信号。
-pub(super) fn should_terminate(record_pid: Option<u32>, health_ok: bool) -> bool {
-    health_ok && record_pid.is_some_and(|pid| pid != 0)
+/// `confirmed` 见 [`record_pid_confirmed`]；未确认时 teardown 只释放端口文件（PID 已不在）
+/// 或直接失败（PID 还活着），不发终止信号。
+pub(super) fn should_terminate(record_pid: Option<u32>, confirmed: bool) -> bool {
+    confirmed && record_pid.is_some_and(|pid| pid != 0)
 }
 
 /// 纯函数：teardown 必须终止哪些 PID。
@@ -138,9 +153,10 @@ impl McpDaemonHandle {
     /// 顺序是硬要求：
     ///
     ///   1. **先**在锁外解析出要杀的 PID，并用 `/mcp/healthz` 确认端口记录里的 PID
-    ///      仍是 daemon。探活是一次 HTTP 往返，跨着监管者 mutex 跑会把每次状态轮询
-    ///      都堵住；探不通时：PID 已不在就只释放端口文件，PID 还活着则身份无法确认，
-    ///      直接失败（不杀、也不删端口文件）。
+    ///      仍是 daemon（记录点名的正是我们持有句柄的子进程时无需探活也算确认）。探活是
+    ///      一次 HTTP 往返，跨着监管者 mutex 跑会把每次状态轮询都堵住；探不通时：PID 已
+    ///      不在就只释放端口文件，PID 还活着且不是自己的则身份无法确认，直接失败
+    ///      （不杀、也不删端口文件）。
     ///   2. 锁内：先设新状态，再清 `pid` / `port` / `port_record`，并取走子进程
     ///      句柄。先清正是 `watcher_owns_state` 守卫成立的原因：被我们自己那次
     ///      kill 唤醒的退出监视器此后匹配不上，也就无法用 `Crashed` 覆盖此状态。
@@ -149,23 +165,31 @@ impl McpDaemonHandle {
     ///      平台上会让端口留在 bind 队列外，替换进程抢不到端口，起来就是
     ///      `Unhealthy`。
     pub(super) async fn teardown(&self, next: DaemonStatus) -> Result<(), crate::error::AppError> {
+        // (0) 先看一眼自己手里有没有这个 daemon 的子进程句柄：有句柄就没有 PID 复用的问题，
+        // 卡死到不应答 healthz 也照样能通过句柄收掉。锁只拿一下，不跨探活。
+        let owned_pid = {
+            let g = self.inner.lock().await;
+            g.child.as_ref().and_then(|c| c.id())
+        };
         // (1) 锁外解析目标。端口记录是此处的权威：即便监管者从未 spawn 过该
         // daemon（`serve-web` 形态、连续两次重启、新 GUI 收养上一个启动的 daemon）
-        // 它也仍在。PID 会被 OS 复用，故只有 `/mcp/healthz` 应答过的记录才算真身：
-        // 探不通就只释放端口文件——`taskkill /F` 打到一个无关进程上无法撤销。
+        // 它也仍在。PID 会被 OS 复用，故只有 `/mcp/healthz` 应答过、或记录点名的正是
+        // 我们持有句柄的子进程时，才算确认了真身：否则探不通就只释放端口文件——
+        // `taskkill /F` 打到一个无关进程上无法撤销。
         let record = port_registry::read();
         let record_pid = record.as_ref().map(|rec| rec.pid);
         let health_ok = match &record {
             Some(rec) if rec.pid != 0 => port_registry::healthz(rec.port, &rec.bind).await,
             _ => false,
         };
-        let adopted_pid = if should_terminate(record_pid, health_ok) {
+        let confirmed = record_pid_confirmed(record_pid, owned_pid, health_ok);
+        let adopted_pid = if should_terminate(record_pid, confirmed) {
             record_pid
         } else {
             if let Some(pid) = record_pid.filter(|pid| *pid != 0) {
-                // 记录点名的进程还活着、却不应答 healthz：它可能是一个被复用的 PID，也可能是
-                // 卡住的 daemon。杀它可能误伤，只释放端口文件又会让下一个 daemon 撞上被占的
-                // 端口却报成功。身份无法确认时如实失败，把选择留给用户。
+                // 记录点名的进程还活着、却不应答 healthz，也不是我们手里的句柄：它可能是一个
+                // 被复用的 PID，也可能是卡住的 daemon。杀它可能误伤，只释放端口文件又会让下一个
+                // daemon 撞上被占的端口却报成功。身份无法确认时如实失败，把选择留给用户。
                 if port_registry::is_pid_alive(pid) {
                     return Err(crate::error::AppError::Validation(format!(
                         "port record pid {pid} is alive but does not answer /mcp/healthz — \
