@@ -35,10 +35,63 @@ import type { ReconnectController } from './ws-reconnect';
 /**
  * 面板的「已截断」阈值：与后端落库的默认裁剪一致（256 KiB）。
  *
- * 它只喂面板徽标，不切正文 —— 历史正文是未截断的原文，裁剪由服务端按
- * `maxResponseSizeKb` 统一做。
+ * 它只喂面板徽标：判据是上游报来的字节总和，历史正文另按 `maxResponseSizeKb` 在累积时
+ * 封顶。
  */
 const PANEL_BODY_LIMIT_BYTES = 256 * 1024;
+
+/** store 里读不到 `maxResponseSizeKb` 时的上限；与服务端 `RequestSettings::default()` 同值。 */
+const DEFAULT_MAX_RESPONSE_SIZE_KB = 5_120;
+
+/**
+ * 上限旋钮的归一：0 与服务端 `effective_limits` 一样视作缺省值。不归一的话 0 字节上限会把
+ * 整条 SSE 正文立即截成空串，而同一个请求在后端是按 5120 KB 收的。
+ */
+export function resolveBodyLimitKb(stored: number | undefined): number {
+  return stored && stored > 0 ? stored : DEFAULT_MAX_RESPONSE_SIZE_KB;
+}
+
+export interface CappedText {
+  text: string;
+  /** `text` 的 UTF-8 字节数。 */
+  bytes: number;
+  /** 已到上限：后续 chunk 不再拼接。 */
+  truncated: boolean;
+}
+
+/** 一个 code point 的 UTF-8 字节数；孤立代理按 3 算，与 `TextEncoder` 的替换符同宽。 */
+function codePointBytes(code: number): number {
+  if (code < 0x80) return 1;
+  if (code < 0x800) return 2;
+  if (code < 0x10000) return 3;
+  return 4;
+}
+
+/**
+ * 把一段流文本接到累积正文后面，最多 `maxBytes` 个 UTF-8 字节。
+ *
+ * 越过上限时只拼进放得下的那一部分，且切在 code point 边界：SSE 的 chunk 可能切在多字节
+ * 字符或代理对中间，按字节硬切会留下半个字符。到过上限后原样返回，正文不再增长。
+ */
+export function appendCappedText(prev: CappedText, chunk: string, maxBytes: number): CappedText {
+  if (prev.truncated || chunk === '') return prev;
+  const room = maxBytes - prev.bytes;
+  let used = 0;
+  let cut = 0;
+  while (cut < chunk.length) {
+    const code = chunk.codePointAt(cut) ?? 0;
+    const size = codePointBytes(code);
+    if (used + size > room) break;
+    used += size;
+    cut += code > 0xffff ? 2 : 1;
+  }
+  if (cut === chunk.length) {
+    return used === 0
+      ? prev
+      : { text: prev.text + chunk, bytes: prev.bytes + used, truncated: false };
+  }
+  return { text: prev.text + chunk.slice(0, cut), bytes: prev.bytes + used, truncated: true };
+}
 
 /** 放弃一条 SSE 流之后，等它自己收尾的上限；超过就无条件摘掉注册表里那一格。 */
 const DISPOSE_SETTLE_MS = 5000;
@@ -51,8 +104,10 @@ interface SseEntry {
   endpointId: string | undefined;
   /** 收到过 meta 才写历史：建连就失败的那次没有任何响应可记。 */
   meta: SseMetaEvent | null;
-  /** 原始正文，按到达顺序拼接，结束时截到 256 KiB。 */
-  text: string;
+  /** 原始正文，累积时按 `maxResponseSizeKb` 封顶，结束时整段写进响应历史。 */
+  body: CappedText;
+  /** 上游报来的字节总和；面板的「已截断」徽标按它判 256 KiB，与正文上限无关。 */
+  receivedBytes: number;
   seq: number;
   /**
    * 调用方放弃了这条流（切协议、关标签、重新发送）：取消之后后端仍会回一条
@@ -87,11 +142,6 @@ function tuplesToRecord(tuples: Array<[string, string]>): Record<string, string>
     out[name] = name in out ? `${out[name]}, ${value}` : value;
   }
   return out;
-}
-
-/** 原文的 UTF-8 字节数是否越过面板显示上限（只判长度，不切字符串）。 */
-function exceedsPanelBodyLimit(text: string): boolean {
-  return new TextEncoder().encode(text).length > PANEL_BODY_LIMIT_BYTES;
 }
 
 /**
@@ -157,12 +207,16 @@ export async function startSse(
   };
   const parser = createSseParser();
   const startedAt = Date.now();
+  // 上游截断历史正文用的是同一个旋钮，本地先按它封顶；超出部分服务端反正会裁掉。
+  const bodyLimitKb = resolveBodyLimitKb(store.requestSettings?.maxResponseSizeKb);
+  const bodyLimitBytes = bodyLimitKb * 1024;
   const entry: SseEntry = {
     kind: 'sse',
     request,
     endpointId: input.endpointId,
     meta: null,
-    text: '',
+    body: { text: '', bytes: 0, truncated: false },
+    receivedBytes: 0,
     seq: 0,
     abandoned: false,
     handle: { cancel: () => {} },
@@ -188,7 +242,8 @@ export async function startSse(
     },
     onChunk: (chunk) => {
       if (!isLive(tabId, entry) || entry.abandoned) return;
-      entry.text += chunk.text;
+      entry.body = appendCappedText(entry.body, chunk.text, bodyLimitBytes);
+      entry.receivedBytes += chunk.bytes;
       useAppStore.getState().sseEvents(tabId, [], chunk.bytes);
       appendEvents(parser.push(chunk.text));
     },
@@ -197,13 +252,15 @@ export async function startSse(
       sessions.delete(tabId);
       if (entry.abandoned) return;
       appendEvents(parser.flush());
-      // 面板与历史各有一道裁剪，别叠加：面板只按本地 256 KiB 标「已截断」，历史正文交给
-      // 服务端按 `maxResponseSizeKb` 统一裁（`db::response_history` 超限时置
-      // `bodyTruncated`），故写历史的是未截断的 `entry.text`。`truncated` 仍以服务端事件
-      // 为准，再并上本地那一次 —— 面板的「已截断」不能因为历史走了另一条路而丢。
-      useAppStore
-        .getState()
-        .sseEnd(tabId, { ...end, truncated: end.truncated || exceedsPanelBodyLimit(entry.text) });
+      // 面板与历史各有一道尺子，别叠加：面板只按上游字节总和标「已截断」（256 KiB），
+      // 历史正文在累积时已按 `maxResponseSizeKb` 封顶 —— 那正是服务端落库的同一上限，
+      // 故写历史的是封顶后的 `entry.body.text`。`truncated` 仍以服务端事件为准，再并上
+      // 本地这两次判断：面板的「已截断」不能因为历史走了另一条路而丢。
+      useAppStore.getState().sseEnd(tabId, {
+        ...end,
+        truncated:
+          end.truncated || entry.body.truncated || entry.receivedBytes > PANEL_BODY_LIMIT_BYTES,
+      });
       if (!entry.meta || entry.endpointId === undefined) return;
       const response: ApiResponse = {
         status: entry.meta.status,
@@ -211,8 +268,8 @@ export async function startSse(
         durationMs: end.durationMs,
         sizeBytes: end.sizeBytes,
         headers: tuplesToRecord(entry.meta.headers),
-        // 写历史的是未截断的原文：服务端落库时按 `maxResponseSizeKb` 统一裁。
-        body: entry.text,
+        // 写历史的是封顶到 `maxResponseSizeKb` 的正文：服务端落库按同一上限裁。
+        body: entry.body.text,
         // 线上真实的那份类型（可能带 charset）优先：服务端没报才回落到事件流。
         contentType: entry.meta.contentType || 'text/event-stream',
         method: entry.request.method,

@@ -218,14 +218,19 @@ export interface UiResponseActions {
 export type UiResponse = UiResponseState & UiResponseActions;
 
 /**
- * 写某个标签的那一份。**新键补一份空的**：标签刚打开、还没发过请求时它没有条目，
- * 四个字段都得从空值起步——否则界面上读 `response` 会拿到 `undefined` 而不是 `null`。
+ * 写某个标签的那一份，但**只写还开着的标签**：关标签之后才到达的响应、pending 清理与进度
+ * 事件都落在同一个 id 上，补键会让它重新出现在响应区。返回 `null` 表示这次不写。
+ *
+ * 标签刚打开、还没发过请求时它没有条目，四个字段从空值起步——否则界面读 `response`
+ * 会拿到 `undefined` 而不是 `null`。
  */
 function writeTabResponse(
   map: Record<string, EndpointResponseState>,
+  openTabs: ReadonlyArray<{ id: string }>,
   tabId: string,
   patch: (prev: EndpointResponseState) => EndpointResponseState,
-): Record<string, EndpointResponseState> {
+): Record<string, EndpointResponseState> | null {
+  if (!openTabs.some((t) => t.id === tabId)) return null;
   const prev = map[tabId] ?? {
     response: null,
     request: null,
@@ -397,8 +402,8 @@ export const createUiResponse: StateCreator<AppState, [], [], UiResponse> = (set
   // 换响应就换掉脚本产出：脚本产出**属于**那一次响应，回看一条历史响应时它并不存在
   // （历史表里不存脚本结果），留着上一次发送的产出只会让人把两件事看成一件。
   setLastResponse: (tabId, resp, request) =>
-    set((s) => ({
-      lastResponses: writeTabResponse(s.lastResponses, tabId, (prev) => ({
+    set((s) => {
+      const lastResponses = writeTabResponse(s.lastResponses, s.openTabs, tabId, (prev) => ({
         response: resp,
         request: request ?? null,
         scriptOutcome: null,
@@ -406,29 +411,33 @@ export const createUiResponse: StateCreator<AppState, [], [], UiResponse> = (set
         pending: prev.pending,
         // 响应到手 = 上传已经结束，进度条不该停在 100%。下一次发送会重新建立它。
         uploadProgress: null,
-      })),
-    })),
+      }));
+      return lastResponses ? { lastResponses } : {};
+    }),
   setUploadProgress: (tabId, progress) =>
-    set((s) => ({
-      lastResponses: writeTabResponse(s.lastResponses, tabId, (prev) => ({
+    set((s) => {
+      const lastResponses = writeTabResponse(s.lastResponses, s.openTabs, tabId, (prev) => ({
         ...prev,
         uploadProgress: progress,
-      })),
-    })),
+      }));
+      return lastResponses ? { lastResponses } : {};
+    }),
   setLastScriptOutcome: (tabId, outcome) =>
-    set((s) => ({
-      lastResponses: writeTabResponse(s.lastResponses, tabId, (prev) => ({
+    set((s) => {
+      const lastResponses = writeTabResponse(s.lastResponses, s.openTabs, tabId, (prev) => ({
         ...prev,
         scriptOutcome: outcome,
-      })),
-    })),
+      }));
+      return lastResponses ? { lastResponses } : {};
+    }),
   setRequestPending: (tabId, pending) =>
-    set((s) => ({
-      lastResponses: writeTabResponse(s.lastResponses, tabId, (prev) => ({
+    set((s) => {
+      const lastResponses = writeTabResponse(s.lastResponses, s.openTabs, tabId, (prev) => ({
         ...prev,
         pending,
-      })),
-    })),
+      }));
+      return lastResponses ? { lastResponses } : {};
+    }),
   moveResponse: (fromTabId, toTabId) =>
     set((s) => {
       const moved = s.lastResponses[fromTabId];

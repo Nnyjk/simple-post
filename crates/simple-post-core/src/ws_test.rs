@@ -171,6 +171,22 @@ async fn sending_on_an_unknown_session_is_not_found() {
     assert!(matches!(error, AppError::NotFound(_)), "got {error:?}");
 }
 
+/// 上行队列有界：容量 1 且没人读时，第二条命令拿不到位置，必须报错而不是把帧堆在内存里。
+#[tokio::test]
+async fn a_full_uplink_queue_rejects_send_and_close() {
+    let id = "ws-full-uplink";
+    let (tx, _rx) = mpsc::channel(1);
+    sessions_lock().insert(id.to_string(), tx);
+
+    send(id, "text", Some("first"), None).expect("第一条应当入队");
+    let error = send(id, "text", Some("second"), None).unwrap_err();
+    assert!(matches!(error, AppError::Validation(_)), "got {error:?}");
+    let error = close(id, None, "").unwrap_err();
+    assert!(matches!(error, AppError::Validation(_)), "got {error:?}");
+
+    sessions_lock().remove(id);
+}
+
 #[tokio::test]
 async fn an_invalid_url_is_reported_as_a_protocol_error() {
     let (events, sink) = collector();

@@ -57,6 +57,8 @@ export function TagInput({
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    // IME 候选窗里的 Enter / 逗号是选词，不是提交标签；组合输入期间跳过这次 keydown。
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (disabled) return;
     if (e.key === 'Enter' || e.key === ',') {
       e.preventDefault();

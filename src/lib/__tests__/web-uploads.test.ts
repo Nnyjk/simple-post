@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { uploadFiles, uploadForm, rememberUpload } from '../web-uploads';
+import { forgetUpload, uploadFiles, uploadForm, rememberUpload } from '../web-uploads';
 
 function file(name: string, bytes: string): File {
   return new File([bytes], name, { type: 'application/octet-stream' });
@@ -76,6 +76,30 @@ describe('uploadFiles', () => {
   it('文本模式没有文件', () => {
     assert.deepEqual(uploadFiles('json', '{"a":1}'), []);
     assert.deepEqual(uploadFiles('multipart', null), []);
+  });
+});
+
+describe('发送成功后释放字节', () => {
+  const described = JSON.stringify({ name: 'sent.bin', size: 5, contentType: '', path: '' });
+
+  it('发送成功后暂存里没有该文件，重发要重新选', () => {
+    const sent = file('sent.bin', 'DATA!');
+    rememberUpload(sent);
+    assert.deepEqual(uploadFiles('binary', described), [sent]);
+
+    forgetUpload(sent);
+
+    assert.throws(() => uploadFiles('binary', described), /sent\.bin/);
+  });
+
+  it('发送失败时保留字节，原样重试仍取得到', () => {
+    const kept = file('kept.bin', 'DATA!');
+    rememberUpload(kept);
+    const body = JSON.stringify({ name: 'kept.bin', size: 5, contentType: '', path: '' });
+
+    assert.deepEqual(uploadFiles('binary', body), [kept]);
+    // 失败路径不调 `forgetUpload`：第二次发送仍能拿到同一份字节。
+    assert.deepEqual(uploadFiles('binary', body), [kept]);
   });
 });
 

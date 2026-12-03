@@ -3,6 +3,8 @@
 //! `serve.rs` 的同级 `#[path]` 模块（以 `mod tests` 挂载）。断言的对象是源码
 //! 形状：`serve-web` 启动时必须走「配置一致就复用」的那条路径。
 
+use super::normalize_password;
+
 #[test]
 fn serve_web_reuses_a_running_daemon_instead_of_restarting_it() {
     // 走 `restart_without_app_handle` 会在启动时无条件杀掉端口文件里记着的
@@ -16,5 +18,18 @@ fn serve_web_reuses_a_running_daemon_instead_of_restarting_it() {
     assert!(
         src.contains("start_without_app_handle"),
         "serve-web must go through the reuse-first path"
+    );
+}
+
+/// 空口令必须与没给口令等价：否则主服务器要求空 bearer（全 401），而守护进程
+/// 子进程不装鉴权。
+#[test]
+fn normalize_password_treats_blank_as_absent() {
+    assert_eq!(normalize_password(None), None);
+    assert_eq!(normalize_password(Some(String::new())), None);
+    assert_eq!(normalize_password(Some("   ".to_string())), None);
+    assert_eq!(
+        normalize_password(Some("s3cret".to_string())),
+        Some("s3cret".to_string())
     );
 }

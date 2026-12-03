@@ -10,6 +10,12 @@ use crate::error::AppError;
 
 use super::router::{build_router, WebState};
 
+/// 空白口令归一成「没有口令」。`Some("")` 与 `Some("   ")` 都表示调用方给了个空开关，
+/// 与 `None` 是同一件事。
+pub fn normalize_password(password: Option<String>) -> Option<String> {
+    password.filter(|p| !p.trim().is_empty())
+}
+
 /// 绑定 TCP listener 并服务到 SIGINT/SIGTERM。
 ///
 /// `data_dir` 供 daemon supervisor 定位 SQLite 文件，必须与桌面端
@@ -31,6 +37,10 @@ pub async fn serve(
     password: Option<String>,
     base_path: Option<String>,
 ) -> Result<(), AppError> {
+    // 空口令与没给口令是同一件事，只在这里归一一次：clap 4 把 `--web-password=` 与空的
+    // `SIMPLE_POST_WEB_PASSWORD` 解析成 `Some("")`。不归一的话主服务器会要求空 bearer
+    // （所有请求 401），而守护进程子进程会拿空串去装鉴权——同一份配置两种行为。
+    let password = normalize_password(password);
     let pool = db::init(&data_dir)?;
     // 守护进程在 spawn 时从这个池读 `mcp.http_config`，使子进程命令行与设置面板一致。
     // 口令一并交给它：守护进程是 MCP 唯一的对外端点，必须和主服务器用同一道 bearer 闸。

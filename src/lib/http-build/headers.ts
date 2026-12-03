@@ -3,6 +3,11 @@ import { resolveVarsWithMissing } from '../url';
 import { b64Basic } from './auth';
 import type { MissingTracker } from './pool';
 
+/** header 大小写不敏感，故查重按小写比；OAuth2 注入 token 时用的是同一条规则。 */
+export function hasAuthorizationHeader(headers: ReadonlyArray<readonly [string, string]>): boolean {
+  return headers.some(([k]) => k.toLowerCase() === 'authorization');
+}
+
 /**
  * 按 body mode 自动补 Content-Type（`none` 与 `multipart` 返回 `null`）。
  *
@@ -94,11 +99,11 @@ export function buildOrderedHeaders(
   // `buildOrderedHeaders` 补 auth 派生的 header：用户已有同名（不分大小写）时跳过——fetch 用
   // Record 只会留最后一个值，而 cURL 里两条 `-H 'Authorization: …'` 服务端看到的是 header 列表。
   if (auth.kind === 'bearer' && auth.bearer) {
-    if (!out.some(([k]) => k.toLowerCase() === 'authorization')) {
+    if (!hasAuthorizationHeader(out)) {
       out.push(['Authorization', `Bearer ${auth.bearer}`]);
     }
   } else if (auth.kind === 'basic' && auth.basic) {
-    if (!out.some(([k]) => k.toLowerCase() === 'authorization')) {
+    if (!hasAuthorizationHeader(out)) {
       const { username, password } = auth.basic;
       out.push(['Authorization', `Basic ${b64Basic(username, password)}`]);
     }

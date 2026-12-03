@@ -4,7 +4,7 @@
 
 use super::read::{tool_endpoint_list, tool_endpoint_search};
 use super::test_support::{bare_detail, bare_project, node, state};
-use super::write::tool_endpoint_update;
+use super::write::{tool_endpoint_move, tool_endpoint_update};
 use simple_post_core::db::{nodes, permissions, projects};
 use simple_post_core::domain::ResourceNodeType;
 use simple_post_core::error::AppError;
@@ -168,5 +168,141 @@ async fn endpoint_search_gates_under_its_own_tool_name() {
             .await
             .is_ok(),
         "a Read-tier search must pass against the default permission"
+    );
+}
+
+// =========================================================================
+// 4. 移动 —— `move_many` 会把整棵子树的 root_id 改成新父所属的项目，两侧都要过门
+// =========================================================================
+
+/// 目标项目只读时，把端点搬过去必须被拒，且端点的父级与 root_id 原地不动。
+#[tokio::test]
+async fn endpoint_move_is_denied_when_the_destination_project_lacks_write_access() {
+    let st = state();
+    simple_post_core::db::with_tx(&st.pool, |c| {
+        projects::create(c, &bare_project("p_src", "src"))?;
+        projects::create(c, &bare_project("p_dst", "dst"))?;
+        nodes::create(
+            c,
+            &node("p_src", "m_src", ResourceNodeType::Module, None),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node("p_dst", "m_dst", ResourceNodeType::Module, None),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node(
+                "p_src",
+                "c_src",
+                ResourceNodeType::Collection,
+                Some("m_src"),
+            ),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node(
+                "p_dst",
+                "c_dst",
+                ResourceNodeType::Collection,
+                Some("m_dst"),
+            ),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node("p_src", "e_src", ResourceNodeType::Endpoint, Some("c_src")),
+            Some(&bare_detail("e_src")),
+        )?;
+        permissions::set(c, "p_src", Permission::Full)?;
+        permissions::set(c, "p_dst", Permission::Read)?;
+        Ok(())
+    })
+    .unwrap();
+
+    let res = tool_endpoint_move(
+        &st,
+        serde_json::json!({ "endpoint_id": "e_src", "new_collection_id": "c_dst" }),
+    )
+    .await;
+    assert!(
+        matches!(res, Err(AppError::PermissionDenied(_))),
+        "moving into a read-only project must be denied, got {res:?}"
+    );
+
+    let after = simple_post_core::db::with_conn(&st.pool, |c| nodes::get(c, "e_src")).unwrap();
+    assert_eq!(after.parent_id.as_deref(), Some("c_src"));
+    assert_eq!(
+        after.root_id, "p_src",
+        "denied move must not rewrite root_id"
+    );
+}
+
+/// 源项目只读时，把端点搬出去同样必须被拒。
+#[tokio::test]
+async fn endpoint_move_is_denied_when_the_source_project_lacks_write_access() {
+    let st = state();
+    simple_post_core::db::with_tx(&st.pool, |c| {
+        projects::create(c, &bare_project("p_src", "src"))?;
+        projects::create(c, &bare_project("p_dst", "dst"))?;
+        nodes::create(
+            c,
+            &node("p_src", "m_src", ResourceNodeType::Module, None),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node("p_dst", "m_dst", ResourceNodeType::Module, None),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node(
+                "p_src",
+                "c_src",
+                ResourceNodeType::Collection,
+                Some("m_src"),
+            ),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node(
+                "p_dst",
+                "c_dst",
+                ResourceNodeType::Collection,
+                Some("m_dst"),
+            ),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node("p_src", "e_src", ResourceNodeType::Endpoint, Some("c_src")),
+            Some(&bare_detail("e_src")),
+        )?;
+        permissions::set(c, "p_src", Permission::Read)?;
+        permissions::set(c, "p_dst", Permission::Full)?;
+        Ok(())
+    })
+    .unwrap();
+
+    let res = tool_endpoint_move(
+        &st,
+        serde_json::json!({ "endpoint_id": "e_src", "new_collection_id": "c_dst" }),
+    )
+    .await;
+    assert!(
+        matches!(res, Err(AppError::PermissionDenied(_))),
+        "moving out of a read-only project must be denied, got {res:?}"
+    );
+
+    let after = simple_post_core::db::with_conn(&st.pool, |c| nodes::get(c, "e_src")).unwrap();
+    assert_eq!(after.parent_id.as_deref(), Some("c_src"));
+    assert_eq!(
+        after.root_id, "p_src",
+        "denied move must not rewrite root_id"
     );
 }

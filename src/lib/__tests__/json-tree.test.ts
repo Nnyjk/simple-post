@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 
 import {
   buildJsonTree,
+  capTreeRows,
   childPath,
   containerPreview,
   defaultExpandedPaths,
@@ -230,6 +231,31 @@ describe('展开与摊平', () => {
   it('空对象与空数组没有子节点，也就不算可展开', () => {
     assert.deepEqual(defaultExpandedPaths(buildJsonTree({ a: {}, b: [] })), ['$']);
     assert.equal(flattenTree(buildJsonTree({ a: {} }), () => true).length, 2);
+  });
+});
+
+describe('行数封顶', () => {
+  const rows = flattenTree(buildJsonTree({ a: 1, b: 2, c: 3, d: 4 }), () => true);
+
+  it('不超过上限时原样返回，没有隐藏行', () => {
+    const capped = capTreeRows(rows, 5);
+    assert.equal(capped.rows, rows);
+    assert.equal(capped.hidden, 0);
+  });
+
+  it('超过上限时只留前 max 行，并报出少显示的行数', () => {
+    const capped = capTreeRows(rows, 3);
+    assert.deepEqual(
+      capped.rows.map((row) => row.node.path),
+      ['$', '$.a', '$.b'],
+    );
+    assert.equal(capped.hidden, rows.length - 3);
+  });
+
+  it('上限为 0 与负数时一行都不留', () => {
+    assert.equal(capTreeRows(rows, 0).rows.length, 0);
+    assert.equal(capTreeRows(rows, 0).hidden, rows.length);
+    assert.equal(capTreeRows(rows, -2).rows.length, 0);
   });
 });
 

@@ -327,12 +327,6 @@ pub(super) async fn tool_collection_move(
 ) -> Result<CallToolResult, AppError> {
     let a: CollectionMoveArgs = serde_json::from_value(args)
         .map_err(|e| AppError::Validation(format!("collection_move args: {e}")))?;
-    crate::mcp::check_permission(
-        &state.pool,
-        &owning_project(&state.pool, &a.collection_id)?,
-        "collection_move",
-    )
-    .await?;
     // 同样是「两个名字一个关系」：两个都给时嵌套优先 —— 调用方即使只想做嵌套移动，
     // 也仍需带上 module id。
     let new_parent = a
@@ -340,6 +334,14 @@ pub(super) async fn tool_collection_move(
         .clone()
         .or_else(|| Some(a.new_module_id.clone()))
         .unwrap_or_default();
+    let source = owning_project(&state.pool, &a.collection_id)?;
+    crate::mcp::check_permission(&state.pool, &source, "collection_move").await?;
+    // 目标父决定移动后的归属项目：跨项目时那个项目也得放行，否则一次移动就把
+    // 整棵子树送进了无权写入的项目。
+    let target = owning_project(&state.pool, &new_parent)?;
+    if target != source {
+        crate::mcp::check_permission(&state.pool, &target, "collection_move").await?;
+    }
     simple_post_core::db::with_tx(&state.pool, |c| {
         simple_post_core::db::nodes::move_many(
             c,

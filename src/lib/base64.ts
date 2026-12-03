@@ -42,25 +42,3 @@ export function base64ToBytes(base64: string): Uint8Array<ArrayBuffer> {
 export function utf8Bytes(text: string): Uint8Array<ArrayBuffer> {
   return new TextEncoder().encode(text);
 }
-
-/**
- * 这串字节是合法 UTF-8 吗？
- *
- * 判据是「能不能用严格模式解成字符串」：严格模式遇到非法序列会抛，而宽松模式会把
- * 坏字节换成 U+FFFD——那等于把一份二进制改写成文本。
- *
- * `TextDecoder` 的 `fatal: true` 就是严格模式。
- */
-export function isValidUtf8(bytes: Uint8Array<ArrayBuffer>): boolean {
-  try {
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/** 字节 → 文本（调用方要保证字节是合法 UTF-8）。 */
-export function bytesToUtf8(bytes: Uint8Array<ArrayBuffer>): string {
-  return new TextDecoder('utf-8').decode(bytes);
-}

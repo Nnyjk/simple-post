@@ -57,6 +57,37 @@ fn http_response_serialises_camel_case() {
     }
 }
 
+/// 0 不是「不设上限」：0 毫秒的超时会让请求立刻失败，0 KB 的上限会把整个 body 读进内存。
+#[test]
+fn zero_limits_fall_back_to_the_request_settings_defaults() {
+    let defaults = crate::domain::RequestSettings::default();
+    assert_eq!(
+        effective_limits(0, 0),
+        (defaults.timeout_ms, defaults.max_response_size_kb as u32)
+    );
+    assert_eq!(effective_limits(1_500, 7), (1_500, 7));
+}
+
+#[tokio::test]
+async fn a_request_with_zero_limits_still_succeeds() {
+    let (port, _raw) = spawn_raw_request_capture().await;
+    let input = HttpRequestInput {
+        method: "GET".into(),
+        url: format!("http://127.0.0.1:{port}/health"),
+        headers: vec![],
+        body: None,
+        body_mode: BodyMode::None,
+        timeout_ms: 0,
+        follow_redirects: true,
+        max_response_size_kb: 0,
+        tls: TlsSettings::default(),
+    };
+
+    let out = execute_with_policy(&input, OutboundPolicy::default()).await;
+    assert!(out.ok, "0 必须按默认值执行：{:?}", out.error);
+    assert!(!out.response.expect("a response").truncated);
+}
+
 // 出站 URL 策略
 
 /// 默认策略不得破坏 API 客户端最常做的事：调一个 loopback 上的开发服务器。

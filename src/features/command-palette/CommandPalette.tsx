@@ -97,6 +97,8 @@ export function CommandPalette({ open, onClose }: CommandPaletteProps) {
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    // IME 候选窗里的 Enter 是选词，不是执行命令；组合输入期间跳过这次 keydown。
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (results.length > 0) setSelected((s) => (s + 1) % results.length);

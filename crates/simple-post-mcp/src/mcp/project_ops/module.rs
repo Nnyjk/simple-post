@@ -213,13 +213,19 @@ pub(super) async fn tool_module_move(
 ) -> Result<CallToolResult, AppError> {
     let a: ModuleMoveArgs = serde_json::from_value(args)
         .map_err(|e| AppError::Validation(format!("module_move args: {e}")))?;
-    crate::mcp::check_permission(&state.pool, &a.new_project_id, "module_move").await?;
 
     // 跨项目移动是改写归属，不是「删掉再建一个」：`move_to_root` 重写整棵子树的
     // `root_id`，而删除会把模块下面的集合与端点一起带走。
     let module = simple_post_core::db::with_conn(&state.pool, |c| {
         simple_post_core::db::nodes::get(c, &a.module_id)
     })?;
+
+    // 两边都要过门：整棵子树会落进目标项目，源项目的写权限也不该把内容送出去。
+    // 同项目内移动只查一次，两侧是同一个项目。
+    crate::mcp::check_permission(&state.pool, &module.root_id, "module_move").await?;
+    if module.root_id != a.new_project_id {
+        crate::mcp::check_permission(&state.pool, &a.new_project_id, "module_move").await?;
+    }
 
     if module.root_id == a.new_project_id && a.new_sort_order.is_none() {
         return Ok(CallToolResult::json(json!({

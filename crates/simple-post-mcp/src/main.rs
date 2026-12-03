@@ -158,18 +158,27 @@ fn init_tracing(level: &str) {
         .try_init();
 }
 
-async fn run_http_transport(client: WebClient, _cap: CapabilityOverride, port: u16) -> ExitCode {
+async fn run_http_transport(client: WebClient, cap: CapabilityOverride, port: u16) -> ExitCode {
     use axum::{routing::get, routing::post, Json, Router};
     use serde_json::Value;
 
-    let state = client.clone();
+    use simple_post_mcp::capability::filter_tools_list;
+
+    let state = (client, cap);
 
     async fn post_mcp(
-        axum::extract::State(client): axum::extract::State<WebClient>,
+        axum::extract::State((client, cap)): axum::extract::State<(WebClient, CapabilityOverride)>,
         Json(frame): Json<Value>,
     ) -> Json<Value> {
         match client.post_mcp(&frame).await {
-            Ok(v) => Json(v),
+            Ok(mut v) => {
+                // 与 stdio 侧同一个过滤函数：`--capability` 在两种 transport 上
+                // 必须给出同一份清单。
+                if frame.get("method").and_then(Value::as_str) == Some("tools/list") {
+                    filter_tools_list(&mut v, cap);
+                }
+                Json(v)
+            }
             Err(e) => {
                 let (code, msg) = simple_post_mcp::http_client::to_rpc_error(e);
                 Json(serde_json::json!({
@@ -181,7 +190,9 @@ async fn run_http_transport(client: WebClient, _cap: CapabilityOverride, port: u
         }
     }
 
-    async fn healthz(axum::extract::State(client): axum::extract::State<WebClient>) -> Json<Value> {
+    async fn healthz(
+        axum::extract::State((client, _)): axum::extract::State<(WebClient, CapabilityOverride)>,
+    ) -> Json<Value> {
         match client.healthz().await {
             Ok(v) => Json(v),
             Err(e) => Json(serde_json::json!({ "status": "down", "error": e.to_string() })),
@@ -193,7 +204,7 @@ async fn run_http_transport(client: WebClient, _cap: CapabilityOverride, port: u
         .route("/healthz", get(healthz))
         .with_state(state);
 
-    let addr = std::net::SocketAddr::from(([0, 0, 0, 0], port));
+    let addr = http_listen_addr(port);
     eprintln!("[simple-post-mcp] http transport listening on {addr}/mcp");
     match axum::serve(
         tokio::net::TcpListener::bind(addr).await.unwrap(),
@@ -206,5 +217,19 @@ async fn run_http_transport(client: WebClient, _cap: CapabilityOverride, port: u
             eprintln!("[simple-post-mcp] http transport failed: {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+/// `--transport=http` 的监听地址。只绑回环：这一侧把 JSON-RPC 原样转给本机守护进程，
+/// 绑 `0.0.0.0` 等于把本机守护进程暴露给整个局域网。
+fn http_listen_addr(port: u16) -> std::net::SocketAddr {
+    std::net::SocketAddr::from(([127, 0, 0, 1], port))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn http_transport_binds_loopback_only() {
+        assert!(super::http_listen_addr(4333).ip().is_loopback());
     }
 }

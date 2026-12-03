@@ -385,6 +385,22 @@ export function flattenTree(
   return rows;
 }
 
+/** 树视图最多渲染的行数：几十万节点的响应不该一次造出同样多的 React 元素。 */
+export const MAX_JSON_TREE_ROWS = 2_000;
+
+export interface CappedRows {
+  rows: FlatJsonRow[];
+  /** 因上限没有显示的行数。 */
+  hidden: number;
+}
+
+/** 把摊平的行截到 `max` 行，并报出少显示的行数。 */
+export function capTreeRows(rows: FlatJsonRow[], max: number): CappedRows {
+  const limit = Math.max(0, Math.floor(max));
+  if (rows.length <= limit) return { rows, hidden: 0 };
+  return { rows: rows.slice(0, limit), hidden: rows.length - limit };
+}
+
 /** 首屏默认展开的路径：容器节点在深度不超过 `maxDepth` 时展开，根节点深度为 0。 */
 export function defaultExpandedPaths(root: JsonTreeNode, maxDepth = 1): string[] {
   const paths: string[] = [];

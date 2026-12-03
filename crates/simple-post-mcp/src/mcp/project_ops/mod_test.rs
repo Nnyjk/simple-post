@@ -1,6 +1,7 @@
 use super::*;
 use crate::mcp::AppState;
 use simple_post_core::error::AppError;
+use simple_post_core::permissions::Permission;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
@@ -156,6 +157,8 @@ async fn module_move_preserves_collections_and_endpoints() {
         )?;
         // 按项目的那扇门默认 `read_call`，低于移动要求的 `full`。必须在项目行存在
         // 之后才设 —— `agent_permissions.project_id` 是指向 projects 的外键。
+        // 移动要两边都过门，故源项目也得给 `full`。
+        permissions::set(c, "p_move_a", Permission::Full)?;
         permissions::set(c, "p_move_b", Permission::Full)?;
         Ok(())
     })
@@ -478,4 +481,181 @@ async fn project_update_accepts_a_row_that_was_read_back() {
         "未点名的字段必须保持原值"
     );
     assert_eq!(after.color, before.color, "未点名的字段必须保持原值");
+}
+
+// =========================================================================
+// 移动的两侧权限门
+// =========================================================================
+//
+// `move_many` / `move_to_root` 会把整棵子树的 `root_id` 改成新父的项目，故一次移动
+// 同时动到源项目与目标项目。只查一边时，另一个项目的写权限形同虚设。
+
+/// 两个项目各带一棵最小子树（模块 → 集合），两侧权限行由调用方给。
+fn seed_move_projects(st: &AppState, source: Permission, destination: Permission) {
+    use simple_post_core::db::{nodes, permissions, projects};
+    use simple_post_core::domain::{Project, ResourceNode, ResourceNodeType};
+
+    fn project(id: &str, name: &str) -> Project {
+        Project {
+            id: id.into(),
+            name: name.into(),
+            description: None,
+            color: String::new(),
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    fn node(root: &str, id: &str, kind: ResourceNodeType, parent: Option<&str>) -> ResourceNode {
+        ResourceNode {
+            id: id.into(),
+            root_id: root.into(),
+            parent_id: parent.map(String::from),
+            kind,
+            name: "n".into(),
+            description: None,
+            sort_order: 0,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    simple_post_core::db::with_tx(&st.pool, |c| {
+        projects::create(c, &project("p_src", "src"))?;
+        projects::create(c, &project("p_dst", "dst"))?;
+        nodes::create(
+            c,
+            &node("p_src", "m_src", ResourceNodeType::Module, None),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node("p_dst", "m_dst", ResourceNodeType::Module, None),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node(
+                "p_src",
+                "c_src",
+                ResourceNodeType::Collection,
+                Some("m_src"),
+            ),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node(
+                "p_dst",
+                "c_dst",
+                ResourceNodeType::Collection,
+                Some("m_dst"),
+            ),
+            None,
+        )?;
+        permissions::set(c, "p_src", source)?;
+        permissions::set(c, "p_dst", destination)?;
+        Ok(())
+    })
+    .unwrap();
+}
+
+fn stored_node(st: &AppState, id: &str) -> simple_post_core::domain::ResourceNode {
+    simple_post_core::db::with_conn(&st.pool, |c| simple_post_core::db::nodes::get(c, id)).unwrap()
+}
+
+#[tokio::test]
+async fn module_move_is_denied_when_the_source_project_lacks_write_access() {
+    let st = state();
+    seed_move_projects(&st, Permission::Read, Permission::Full);
+
+    let res = module::tool_module_move(
+        &st,
+        serde_json::json!({ "module_id": "m_src", "new_project_id": "p_dst" }),
+    )
+    .await;
+    assert!(
+        matches!(res, Err(AppError::PermissionDenied(_))),
+        "moving out of a read-only project must be denied, got {res:?}"
+    );
+
+    let after = stored_node(&st, "m_src");
+    assert_eq!(
+        after.root_id, "p_src",
+        "denied move must not rewrite root_id"
+    );
+    assert_eq!(after.parent_id, None);
+}
+
+#[tokio::test]
+async fn module_move_is_denied_when_the_destination_project_lacks_write_access() {
+    let st = state();
+    seed_move_projects(&st, Permission::Full, Permission::Read);
+
+    let res = module::tool_module_move(
+        &st,
+        serde_json::json!({ "module_id": "m_src", "new_project_id": "p_dst" }),
+    )
+    .await;
+    assert!(
+        matches!(res, Err(AppError::PermissionDenied(_))),
+        "moving into a read-only project must be denied, got {res:?}"
+    );
+
+    let after = stored_node(&st, "m_src");
+    assert_eq!(
+        after.root_id, "p_src",
+        "denied move must not rewrite root_id"
+    );
+    assert_eq!(after.parent_id, None);
+}
+
+#[tokio::test]
+async fn collection_move_is_denied_when_the_destination_project_lacks_write_access() {
+    let st = state();
+    seed_move_projects(&st, Permission::Full, Permission::Read);
+
+    let res = collection::tool_collection_move(
+        &st,
+        serde_json::json!({ "collection_id": "c_src", "new_module_id": "m_dst" }),
+    )
+    .await;
+    assert!(
+        matches!(res, Err(AppError::PermissionDenied(_))),
+        "moving into a read-only project must be denied, got {res:?}"
+    );
+
+    let after = stored_node(&st, "c_src");
+    assert_eq!(after.parent_id.as_deref(), Some("m_src"));
+    assert_eq!(
+        after.root_id, "p_src",
+        "denied move must not rewrite root_id"
+    );
+}
+
+#[tokio::test]
+async fn collection_move_is_denied_when_the_source_project_lacks_write_access() {
+    let st = state();
+    seed_move_projects(&st, Permission::Read, Permission::Full);
+
+    let res = collection::tool_collection_move(
+        &st,
+        serde_json::json!({
+            "collection_id": "c_src",
+            "new_module_id": "m_dst",
+            "new_parent_collection_id": "c_dst"
+        }),
+    )
+    .await;
+    assert!(
+        matches!(res, Err(AppError::PermissionDenied(_))),
+        "moving out of a read-only project must be denied, got {res:?}"
+    );
+
+    let after = stored_node(&st, "c_src");
+    assert_eq!(after.parent_id.as_deref(), Some("m_src"));
+    assert_eq!(
+        after.root_id, "p_src",
+        "denied move must not rewrite root_id"
+    );
 }

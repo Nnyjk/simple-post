@@ -8,9 +8,8 @@
 /**
  * 批量窗口：一次 `set()` 引发的重渲染与随后的 layout effect 都落在同一帧，120ms 足够宽。
  *
- * 窗口内挂载 / 变化的容器直接落到终态 —— 「全部展开 / 全部收起」让整棵树的展开状态在
- * 同一个依赖变化里一起变，若每个容器都补间自己的 `height`，一帧里就是几百个补间，
- * 每帧都要重新布局整棵子树。
+ * 窗口内挂载 / 变化的容器跳过逐行淡入 —— 「全部展开 / 全部收起」让整棵树的展开状态在
+ * 同一个依赖变化里一起变，若每个容器都排一次错峰淡入，一帧里就是几百组补间。
  */
 export const BULK_EXPAND_WINDOW_MS = 120;
 
@@ -21,7 +20,7 @@ export function markBulkExpand(now = performance.now()): void {
   bulkMarkedAt = now;
 }
 
-/** 刚发生过批量动作？为真时容器直落终态，不补间。 */
+/** 刚发生过批量动作？为真时容器不排逐行淡入。 */
 export function isBulkExpandFresh(now = performance.now()): boolean {
   return now - bulkMarkedAt <= BULK_EXPAND_WINDOW_MS;
 }

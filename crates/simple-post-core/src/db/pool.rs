@@ -133,7 +133,12 @@ where
     conn.execute_batch("BEGIN IMMEDIATE")?;
     match f(conn) {
         Ok(v) => {
-            conn.execute_batch("COMMIT")?;
+            // COMMIT 自己也会失败（延迟外键在提交时才校验）：回滚后把连接交回池里，
+            // 否则这条连接会带着打开的事务被下一个借用者拿到。
+            if let Err(e) = conn.execute_batch("COMMIT") {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err(e.into());
+            }
             Ok(v)
         }
         Err(e) => {
@@ -143,3 +148,7 @@ where
         }
     }
 }
+
+#[cfg(test)]
+#[path = "pool_test.rs"]
+mod tests;

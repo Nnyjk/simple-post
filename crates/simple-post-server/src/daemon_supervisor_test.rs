@@ -5,16 +5,18 @@
 //! `mcp.port`。这里跑的全是调用方已经持有的值之上的全函数：
 //!
 //!   * [`teardown_targets`] —— 一个生命周期动词必须杀哪些 PID、走哪条通道。
+//!   * [`should_terminate`] —— 端口记录里的 PID 有没有资格被强杀。
 //!   * [`start_is_noop`] —— 手动 ON 开关的幂等规则。
 //!   * [`watcher_owns_state`] —— 阻止「有意 teardown 自己的 kill」被报成崩溃的守卫。
+//!   * [`adopted_crash_applies`] —— 收养 daemon 的探活失败何时算崩溃。
 //!
 //! 需要真实进程的（spawn 路径、有界 teardown 等待）按设计不在此列，宁可不测也不伪造。
 
 use super::*;
-// 这三个纯函数住在子模块里，本文件从那里取。
+// 这些纯函数住在子模块里，本文件从那里取。
 use super::probe::start_is_noop;
-use super::reap::teardown_targets;
-use super::watcher::watcher_owns_state;
+use super::reap::{should_terminate, teardown_targets};
+use super::watcher::{adopted_crash_applies, watcher_owns_state};
 
 #[test]
 fn owned_child_is_killed_through_its_handle() {
@@ -85,6 +87,16 @@ fn zero_pids_are_filtered_out() {
 }
 
 #[test]
+fn a_port_record_pid_is_untouchable_until_healthz_answers() {
+    // PID 会被 OS 复用：记录里的 PID 仍活着不代表它是 daemon。只有 `/mcp/healthz`
+    // 应答过才允许发 `taskkill /F` / `kill -9`，否则那一下打在无关进程上无法撤销。
+    assert!(!should_terminate(Some(4242), false));
+    assert!(should_terminate(Some(4242), true));
+    assert!(!should_terminate(None, true));
+    assert!(!should_terminate(Some(0), true));
+}
+
+#[test]
 fn start_is_a_noop_only_for_a_healthy_tracked_daemon() {
     assert!(start_is_noop(DaemonStatus::Running, Some(4173), true));
 }
@@ -120,6 +132,67 @@ fn watcher_only_claims_state_it_still_owns() {
         !watcher_owns_state(None, 4242),
         "teardown clears pid before killing, so the watcher woken by our \
          own kill must not report a crash"
+    );
+}
+
+#[test]
+fn a_failed_adopted_probe_only_crashes_the_state_it_still_owns() {
+    // 收养的 daemon 没有句柄，监视器靠 healthz 发现它死了。探活失败只在这条状态仍归
+    // 本监视器时算崩溃；stop / restart 换掉 pid 或状态后，迟到的探测结果必须丢弃。
+    assert!(adopted_crash_applies(
+        Some(4242),
+        DaemonStatus::Running,
+        4242
+    ));
+    assert!(!adopted_crash_applies(None, DaemonStatus::Running, 4242));
+    assert!(!adopted_crash_applies(
+        Some(43),
+        DaemonStatus::Running,
+        4242
+    ));
+    assert!(!adopted_crash_applies(
+        Some(4242),
+        DaemonStatus::Stopped,
+        4242
+    ));
+    assert!(!adopted_crash_applies(
+        Some(4242),
+        DaemonStatus::Restarting,
+        4242
+    ));
+    assert!(!adopted_crash_applies(
+        Some(4242),
+        DaemonStatus::Crashed { exit_code: None },
+        4242
+    ));
+}
+
+#[test]
+fn adoption_installs_a_probe_monitor() {
+    // 收养的 daemon 没有 `Child`，`watch_exit` 一进门就取不到句柄而返回；adopt 若不交回
+    // `WatchKind::Adopted`，死掉的收养 daemon 会永远停在 running。
+    let src = include_str!("daemon_supervisor.rs");
+    let body = fn_body(src, "async fn adopt(").expect("adopt must exist in daemon_supervisor.rs");
+    assert!(
+        body.contains("WatchKind::Adopted"),
+        "adopt must hand back an Adopted watch instead of no monitor:\n{body}"
+    );
+}
+
+#[test]
+fn the_adopted_monitor_probes_healthz_not_the_process_table() {
+    // 收养的 daemon 可能是别的应用实例起的；`tasklist` / `kill -0` 每次探测都 spawn 一个
+    // 进程，只能证明「这个 PID 活着」，证明不了「这个端口上仍是 daemon」。
+    let src = include_str!("daemon_supervisor/watcher.rs");
+    let body = fn_body(src, "async fn wait_for_adopted_death(")
+        .expect("wait_for_adopted_death must exist in watcher.rs");
+    assert!(
+        body.contains("port_registry::healthz"),
+        "the adopted monitor must probe healthz:\n{body}"
+    );
+    assert!(
+        !body.contains("is_pid_alive"),
+        "the adopted monitor must not poll the process table:\n{body}"
     );
 }
 

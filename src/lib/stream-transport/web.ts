@@ -11,7 +11,7 @@
 import { readBearerFromStorage } from '../tauri-commands/bearer';
 import { readApiBase } from '../tauri-commands';
 import { UPLOAD_ROUTES } from '../tauri-commands/web-routes';
-import { uploadFiles, uploadForm } from '../web-uploads';
+import { forgetUpload, uploadFiles, uploadForm } from '../web-uploads';
 import { dispatchSseEvent, dispatchWsEvent } from './dispatch';
 import type {
   HttpStreamArgs,
@@ -147,6 +147,8 @@ async function connect(
    * 读取）时，面板与响应历史都等这一条才会落地。
    */
   terminalFallback: () => unknown,
+  /** 后端接受了这次请求（fetch 拿到 2xx）时调用：上传的字节已经交出去，暂存可以释放。 */
+  onAccepted?: () => void,
 ): Promise<void> {
   let terminalSeen = false;
   const emit = (raw: unknown): void => {
@@ -156,6 +158,7 @@ async function connect(
   try {
     const response = await fetch(url, init);
     if (!response.ok) throw await httpFailure(response, url);
+    onAccepted?.();
     terminalSeen = await readEventStream(response, emit, isTerminal);
   } catch (error) {
     if (aborted()) {
@@ -228,6 +231,10 @@ export function openHttpStream(args: HttpStreamArgs, handlers: SseHandlers): Htt
     (event) => handlers.onError?.(event),
     isTerminalSseEvent,
     sseEndFallback(controller),
+    () => {
+      // 上传已成功，字节不用再留在暂存里；失败（fetch 抛错或非 2xx）则保留，允许重试。
+      for (const file of files) forgetUpload(file);
+    },
   );
 
   return {

@@ -31,7 +31,10 @@ export const IS_TAURI_SHELL: boolean =
  * `invokeCmd` 的逐调用选项。当前只有中止信号。
  */
 export interface CallApiOptions {
-  /** 中止在途的 IPC 调用。Tauri 形态：promise reject 但 Rust 继续跑；Web 形态：原生 fetch abort。 */
+  /**
+   * 中止在途的 IPC 调用。Tauri 形态：`invokeCmd` 丢掉信号，promise 照常 resolve、Rust 请求跑
+   * 到底；Web 形态：交给原生 `fetch`，中止时 promise reject。
+   */
   signal?: AbortSignal;
 }
 

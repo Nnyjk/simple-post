@@ -163,3 +163,20 @@ describe('JsonTreeView: 解析与可见性由调用方持有', () => {
     assert.match(body, /setCopyFailed\(false\)/, '成功要清掉失败提示');
   });
 });
+
+describe('JsonTreeView: 行数封顶', () => {
+  it('摊平结果先过 capTreeRows，多出的行只留一行不可交互的提示', () => {
+    const body = code(TREE);
+    assert.match(body, /capTreeRows\(\s*flattenTree\(/, '摊平结果要先截断再渲染');
+    assert.match(body, /MAX_JSON_TREE_ROWS/, '上限要取 lib 导出的具名常量');
+    const omitted = body.indexOf('data-testid="json-tree-omitted"');
+    assert.notEqual(omitted, -1, '多出的行要有一句提示');
+    assert.match(body, /还有 \{hidden\} 行未显示/, '提示要报出未显示的行数');
+    const open = body.slice(body.lastIndexOf('<', omitted), body.indexOf('>', omitted));
+    assert.equal(
+      /tabIndex|onClick|onContextMenu/.test(open),
+      false,
+      '提示行不可交互，也不该多出一个 Tab 停点',
+    );
+  });
+});

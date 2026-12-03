@@ -28,6 +28,15 @@ pub(crate) struct TeardownTarget {
     pub via_handle: bool,
 }
 
+/// 纯函数：端口记录里的 PID 是否真有资格被 `taskkill /F` / `kill -9`。
+///
+/// 记录里的 PID 只说明「写文件那刻它是 daemon」，OS 会复用 PID；只有 `/mcp/healthz`
+/// 应答过才证明这个端口上仍是 daemon 本身。`health_ok` 为假时 teardown 只释放端口文件，
+/// 不发终止信号。
+pub(super) fn should_terminate(record_pid: Option<u32>, health_ok: bool) -> bool {
+    health_ok && record_pid.is_some_and(|pid| pid != 0)
+}
+
 /// 纯函数：teardown 必须终止哪些 PID。
 ///
 /// 两个来源，各一个 PID：
@@ -128,8 +137,9 @@ impl McpDaemonHandle {
     ///
     /// 顺序是硬要求：
     ///
-    ///   1. **先**在锁外解析出要杀的 PID。存活探测在 Windows 上要 spawn 一个进程
-    ///      （`tasklist`），跨着监管者 mutex 跑会把每次状态轮询都堵住。
+    ///   1. **先**在锁外解析出要杀的 PID，并用 `/mcp/healthz` 确认端口记录里的 PID
+    ///      仍是 daemon。探活是一次 HTTP 往返，跨着监管者 mutex 跑会把每次状态轮询
+    ///      都堵住；探不通说明 PID 已被复用，此步不发终止信号。
     ///   2. 锁内：先设新状态，再清 `pid` / `port` / `port_record`，并取走子进程
     ///      句柄。先清正是 `watcher_owns_state` 守卫成立的原因：被我们自己那次
     ///      kill 唤醒的退出监视器此后匹配不上，也就无法用 `Crashed` 覆盖此状态。
@@ -140,14 +150,29 @@ impl McpDaemonHandle {
     pub(super) async fn teardown(&self, next: DaemonStatus) -> Result<(), crate::error::AppError> {
         // (1) 锁外解析目标。端口记录是此处的权威：即便监管者从未 spawn 过该
         // daemon（`serve-web` 形态、连续两次重启、新 GUI 收养上一个启动的 daemon）
-        // 它也仍在。
-        let record_pid = port_registry::read()
-            .filter(|rec| port_registry::is_pid_alive(rec.pid))
-            .map(|rec| rec.pid);
+        // 它也仍在。PID 会被 OS 复用，故只有 `/mcp/healthz` 应答过的记录才算真身：
+        // 探不通就只释放端口文件——`taskkill /F` 打到一个无关进程上无法撤销。
+        let record = port_registry::read();
+        let record_pid = record.as_ref().map(|rec| rec.pid);
+        let health_ok = match &record {
+            Some(rec) if rec.pid != 0 => port_registry::healthz(rec.port, &rec.bind).await,
+            _ => false,
+        };
+        let adopted_pid = if should_terminate(record_pid, health_ok) {
+            record_pid
+        } else {
+            if let Some(pid) = record_pid {
+                tracing::warn!(
+                    target: "mcp_daemon",
+                    "port record pid {pid} does not answer /mcp/healthz — not killing it (pid may be reused)"
+                );
+            }
+            None
+        };
         let (child, targets) = {
             let mut g = self.inner.lock().await;
             let owned_pid = g.child.as_ref().and_then(|c| c.id());
-            let targets = teardown_targets(owned_pid, record_pid);
+            let targets = teardown_targets(owned_pid, adopted_pid);
             g.status = next;
             g.pid = None;
             g.port = None;

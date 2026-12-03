@@ -19,6 +19,7 @@ test('原始 script 标签被转义成文本', () => {
 test('带事件处理器的 img 被转义，不构成可执行属性', () => {
   const html = renderMarkdownDoc('<img src=x onerror=alert(1)>');
   assert.equal(EXECUTABLE_ATTR.test(html), false);
+  assert.equal(html.includes('<img'), false, '整段原始 HTML 当文本输出，不生成 img 元素');
   assert.equal(html.includes('&lt;img src=x onerror=alert(1)&gt;'), true);
 });
 
