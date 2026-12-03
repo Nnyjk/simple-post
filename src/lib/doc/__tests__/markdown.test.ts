@@ -23,6 +23,24 @@ test('带事件处理器的 img 被转义，不构成可执行属性', () => {
   assert.equal(html.includes('&lt;img src=x onerror=alert(1)&gt;'), true);
 });
 
+test('段落内联的原始 HTML 被转义成文本，大写标签也不生成元素', () => {
+  const html = renderMarkdownDoc('前文 <IMG SRC=x ONERROR=alert(1)> 后文');
+  assert.equal(/<img/i.test(html), false, '大写标签同样只当文本');
+  assert.equal(EXECUTABLE_ATTR.test(html), false);
+  assert.equal(html.includes('&lt;IMG SRC=x ONERROR=alert(1)&gt;'), true);
+  assert.equal(html.includes('前文'), true);
+  assert.equal(html.includes('后文'), true);
+});
+
+test('段落内联的小写 img 与整行一样只留文本', () => {
+  const html = renderMarkdownDoc('见 <img src=x onerror=alert(1)> 处');
+  assert.equal(/<img/i.test(html), false);
+  assert.equal(EXECUTABLE_ATTR.test(html), false);
+  assert.equal(html.includes('&lt;img src=x onerror=alert(1)&gt;'), true);
+  assert.equal(html.includes('见'), true);
+  assert.equal(html.includes('处'), true);
+});
+
 test('javascript: 链接被丢弃，只留下链接文字', () => {
   const html = renderMarkdownDoc('[x](javascript:alert(1))');
   assert.equal(/javascript:/i.test(html), false);
