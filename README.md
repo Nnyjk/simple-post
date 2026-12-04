@@ -387,3 +387,7 @@ v1.0 的计划项：
 开发规范、架构约定与高风险点（数据库迁移、MCP 两道校验、双通道实现的五处协同）写在 [`AGENTS.md`](AGENTS.md) 里。协作流程见 [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md)。提交前跑一次 `npm run check` 即可覆盖全部本地门禁。
 
 MIT 许可。
+
+## 友链
+
+- [LINUX DO](https://linux.do/)：中文技术交流社区。
