@@ -63,20 +63,15 @@ Simple Post 是一个 Windows 10/11 上的桌面 API 调试工具。接口树、
 
 ## MCP Server
 
-48 个 MCP 工具，覆盖项目、模块、集合、接口、模块地址、环境变量、动态变量与请求解析：列项目、搜接口、查变量、发起调用，也能创建与改写接口定义。
+内置的 MCP Server 让 AI 客户端直接读写你正在维护的接口数据，而不只是生成代码。在 Claude Desktop、Cursor、Cline 里接上之后，可以让它：
 
-- `spec_upsert` 收一份声明式规格，在一个事务里写入模块、集合路径、环境与端点；与 REST `POST /api/spec/upsert` 是同一份规格。
-- `collection_create` 与 `endpoint_create` 接受 `collection_path`，路径上缺的集合逐级建出来，已有的同名集合直接复用。
-- 所有 `*_create` 接受 `if_exists`（`reuse` / `error` / `duplicate`，默认 `reuse`），重复调用不会造出第二份。
-- 写工具的响应带 `missing`：没有值的模块地址、环境里缺失的变量都会点名。
-- 请求与响应各带一份固定参考信息：请求侧 `body.schema`，响应侧 `responses`（状态码、说明、media type、正文 JSON Schema 与示例）。响应定义不参与发送，只用于文档与 OpenAPI 导出。
+- 列项目、搜接口、查环境变量与模块地址；
+- 新建或改写接口，包括参数、请求体、鉴权与响应说明；
+- 直接发起请求并读回响应；只发 HTTP 与 GraphQL，SSE 与 WebSocket 端点不接受；
+- 一次调用建好整条接口：给出模块、集合路径、环境与端点，缺的层级自动补齐，重复调用不会产生第二份；
+- 写入后被告知缺了什么：没有值的模块地址、环境里缺失的变量都会点名。
 
-写操作要同时通过两道检查，缺一即拒：
-
-- **全局能力策略**：`read_only` / `safe_write` / `full_access` 决定可见的工具集合；`Send`（发起出站请求）只在 `full_access` 可见。
-- **项目权限**：按项目在 `permissions` 表里授权，默认 `ReadCall`，没有分类的工具按最严格的一档处理。
-
-两道检查取更严格的一项。默认策略是 `read_only`，AI 写入默认关闭。MCP 只能发 HTTP 与 GraphQL，SSE / WebSocket 端点会被拒绝。
+写操作默认关闭。AI 要写数据，得先在设置里放开全局能力（只读 / 可写 / 完全访问），再按项目授权，两道都通过才生效；发起出站请求单独受控，只有完全访问才包含。所有改动落在这台机器的 SQLite 里，与界面看到的是同一份数据。
 
 ## 导入与导出
 
@@ -156,22 +151,20 @@ MCP 的端点是守护进程自己的监听端口，主端口上不提供 MCP。
 | Swarm 栈（Portainer） | 图形界面管理集群 | Portainer → Stacks → Add stack，用 `docker/docker-portainer.yml` |
 | 无头 Web（不用容器） | 已有 Rust 环境 | `simple-post-server serve-web --bind 0.0.0.0 --port 4173` |
 
-`--project-directory .` 不能省：compose 文件在 `docker/` 下，不带它时 Compose 把 `docker/` 当成项目目录，项目名从 `simple-post` 变成 `docker`，数据卷跟着改名。
+命令都在仓库根执行。`--project-directory .` 不能省，否则 Compose 把 `docker/` 当项目目录，项目名与数据卷名会变成 `docker`。
 
-镜像 `ghcr.io/nnyjk/simple-post` 只提供 linux/amd64，每个 `v*` 标签发布一次。标签：`0.1`（跟随 0.1.x 最新构建）、`latest`（最新正式版）、与 git tag 同名的版本标签。镜像里只有 `simple-post-server`、单页应用（`/app/spa`）与数据目录（`/data`）。
+镜像 `ghcr.io/nnyjk/simple-post` 只提供 linux/amd64，标签：`0.1`（跟随 0.1.x 最新构建）、`latest`（最新正式版）、与 git tag 同名的版本标签。
 
 ### Docker Compose
 
 ```bash
 cp .env.example .env        # 至少把 SP_WEB_PASSWORD 改成一句长随机口令
 docker compose --project-directory . -f docker/docker-compose.yml up -d
-docker compose --project-directory . -f docker/docker-compose.yml ps        # STATUS 应为 running / healthy
-curl http://localhost:4173/api/healthz
+docker compose --project-directory . -f docker/docker-compose.yml logs -f simple-post
+docker compose --project-directory . -f docker/docker-compose.yml down        # 加 -v 连数据卷一起删
 ```
 
-镜像来源二选一：`.env` 里写 `SP_IMAGE=ghcr.io/nnyjk/simple-post:0.1`；或本地构建 `docker build -f docker/Dockerfile -t simple-post:local .`，`SP_IMAGE` 留空。
-
-配置项：
+配置项（`.env`）：
 
 | `.env` 里的名字 | 程序读的名字 | 默认值 | 说明 |
 | --- | --- | --- | --- |
@@ -179,21 +172,11 @@ curl http://localhost:4173/api/healthz
 | `SP_WEB_BIND` | 无 | `4173` | 宿主机映射的端口，容器内固定 4173。 |
 | `SP_IMAGE` | 无 | `simple-post:local` | 镜像名与标签。 |
 | `SP_RUST_LOG` | `RUST_LOG` | `info` | tracing 的日志过滤级别。 |
-| `SP_UPDATE_COMMAND` | `SIMPLE_POST_UPDATE_COMMAND` | 空 | 更新对话框「立即执行更新」执行的命令；要与 `SP_WEB_PASSWORD` 同时成立才生效。由容器内 bash 执行，只能用 bash 与 coreutils 的能力。 |
+| `SP_UPDATE_COMMAND` | `SIMPLE_POST_UPDATE_COMMAND` | 空 | 更新对话框「立即执行更新」执行的命令；要与 `SP_WEB_PASSWORD` 同时成立才生效，由容器内 bash 执行。 |
 | `SP_PUBLIC_BASE_PATH` | `SIMPLE_POST_PUBLIC_BASE_PATH` | 空 | 反向代理前缀，必须以 `/` 开头。 |
-| 无 | `SIMPLE_POST_BLOCK_PRIVATE_NET` | `0` | 置 `1` 后 `/api/http/send`、`/api/http/stream`、`/api/ws/sessions` 拒绝回环、私网、链路本地（含云厂商 metadata）与 CGNAT 地址。没有 `SP_*` 别名，要在 compose 的 `environment` 里直接写。 |
+| 无 | `SIMPLE_POST_BLOCK_PRIVATE_NET` | `0` | 置 `1` 后拒绝回环、私网、链路本地（含云厂商 metadata）与 CGNAT 地址出站。没有 `SP_*` 别名，要在 compose 的 `environment` 里写。 |
 
-`SP_PUBLIC_BASE_PATH` 在两个 compose 文件里默认注释，只写进 `.env` 不生效，要自己打开那两行。
-
-日常运维：
-
-| 动作 | 命令 |
-| --- | --- |
-| 看日志 | `docker compose --project-directory . -f docker/docker-compose.yml logs -f simple-post` |
-| 重启服务 | `docker compose --project-directory . -f docker/docker-compose.yml restart simple-post` |
-| 停止并保留数据卷 | `docker compose --project-directory . -f docker/docker-compose.yml down` |
-| 停止并删除数据卷 | `docker compose --project-directory . -f docker/docker-compose.yml down -v`（数据一并删除） |
-| 升级 | 改 `.env` 里的 `SP_IMAGE` 版本号，再 `docker compose --project-directory . -f docker/docker-compose.yml pull && … up -d`。数据在卷里。 |
+`SP_PUBLIC_BASE_PATH` 在两个 compose 文件里默认注释，只写 `.env` 不生效。
 
 备份与恢复（WAL 模式，先停服再打包卷）：
 
@@ -211,42 +194,27 @@ docker run --rm -v simple-post_simple-post-data:/data -v "$PWD":/backup alpine \
 docker compose --project-directory . -f docker/docker-compose.yml up -d
 ```
 
-卷的实际名字是 `<项目名>_simple-post-data`（Swarm 栈是 `<栈名>_simple-post-data`），先用 `docker volume ls` 确认。压缩包里是 `store.db`（含 `-wal` / `-shm`）、`mcp.port` 与 `logs/`。
+卷名是 `<项目名>_simple-post-data`，先用 `docker volume ls` 确认。
 
-发布 MCP 端口：应用里把「端口」填 4174、「监听地址」填 `0.0.0.0`，按需打开「允许远程访问」并填 Host 白名单；在 `docker/docker-compose.yml` 取消注释 `target: 4174` 的端口映射；再 `up -d` 重建容器。端口、监听地址与白名单不重启不生效。
+MCP 端口：应用里把「端口」填 4174、「监听地址」填 `0.0.0.0`，打开「允许远程访问」并填 Host 白名单；compose 文件里取消注释 `target: 4174` 的映射，再 `up -d`。改端口不重启 MCP 不生效。
 
-### Portainer / Swarm 栈
-
-Portainer 用 `docker/docker-portainer.yml`，命令行用 `docker/docker-swarm.yml`：
-
-| 差别 | 命令行 | Portainer |
-| --- | --- | --- |
-| `version:` 键 | 不写，`docker stack deploy` 用 compose-spec，会拒绝 | 写 `"3.8"`，CE 2.x 的 v1 加载器没有它按 1.0 处理并报错 |
-| 端口发布 | `vip` + 默认 ingress | `dnsrr` + `mode: host`，没有 ingress 路由器时 vip 端口在宿主上没有 DNAT |
-| 更新顺序 | `start-first` | `stop-first`，host 模式下新旧任务不能同时占同一个宿主端口 |
-
-`docker-swarm.yml` 默认带 `placement.constraints`（节点需 `simple_post_data=true` 标签），单节点集群没有标签会直接 "no suitable node"；多节点集群必须先打标签再启用约束，否则任务重新调度会落到别的节点、用空卷：
+### Swarm / Portainer
 
 ```bash
-docker node update --label-add simple_post_data=true <node-id>
 docker stack deploy -c docker/docker-swarm.yml simple-post
 docker service ls
-curl http://<宿主地址>:54173/api/healthz
 ```
 
-栈里发布了 `54173 → 54173` 与 `54174 → 54174`；应用里的 MCP 端口要同步成 54174。升级改栈文件里的 `image` 版本号后 Update the stack；`rollback_config.failure_action: pause` 让失败的更新停在旧版本。Portainer 建栈：Stacks → Add stack → Web editor → 粘贴 `docker-portainer.yml` → Deploy。
+Portainer：Stacks → Add stack → Web editor，粘贴 `docker/docker-portainer.yml` 建栈。两个栈文件不能混用：
 
-故障排查：
-
-| 现象 | 原因 | 处理 |
+| | 命令行 | Portainer |
 | --- | --- | --- |
-| 栈部署报 "unsupported Compose file version: 1.0" | 文件里没有 `version:` 键 | 加上 `version: "3.8"` |
-| 服务 1/1 running，宿主直连端口 connection refused | 本机 ingress 网络没有路由器容器 | 把 `endpoint_mode` 改成 `dnsrr`，端口加 `mode: host` |
-| 端口映射少了一条 | 两个发布端口指向同一个容器端口 | 两个 `target` 必须不同 |
-| 更新后新容器少了端口映射 | `start-first` 与 host 模式冲突 | `update_config.order` 改成 `stop-first` |
-| 所有 `/api/*` 返回 401 | `SIMPLE_POST_WEB_PASSWORD` 写成了空串 | 删掉这一行，或填一句非空口令 |
-| MCP 那个端口没有监听 | 应用里的 MCP 端口是 0，或栈里没有发布那个端口 | 应用里写具体端口，栈里发布同一个 `target`，再重启 MCP 进程 |
-| 部署起来是空数据 | 任务落在没有该卷的节点 | 给数据节点打标签并启用 placement 约束 |
+| `version:` | 不写，compose-spec 会拒绝 | 写 `"3.8"`，CE 2.x 需要 |
+| 端口发布 | `vip` + ingress | `dnsrr` + `mode: host` |
+| 更新顺序 | `start-first` | `stop-first` |
+| Placement | 节点需 `simple_post_data=true` 标签 | 默认不带 |
+
+端口是 `54173` / `54174`，应用里的 MCP 端口要同步。升级改栈文件里的 `image` 后 Update the stack。
 
 ### 无头 Web（不用容器）
 
@@ -257,9 +225,7 @@ curl http://localhost:4173/api/healthz
 
 数据目录由 `SIMPLE_POST_DATA_DIR` 决定（未设置时是 `<dirs::data_dir()>/simple-post`，Windows 上即 `%APPDATA%\simple-post`）：`store.db`、`mcp.port` 与 `logs/` 都直接落在该目录下，挂到持久卷即可。
 
-MCP 客户端连接 `http://host:<MCP 端口>/mcp`，带 `Authorization: Bearer <口令>`。那个端口由设置面板「连接 → HTTP 服务配置」的「端口」决定，与主端口（4173）是两个端口；它只提供 `/mcp`、`/mcp/healthz` 与 `/mcp/tools`。监听地址写 `127.0.0.1` 时只在本机可达；开放到局域网要开「允许远程访问」并填 Host 与 Origin 白名单，空名单意味着拒绝一切非回环 Host。
-
-同一套 REST 接口也开放给脚本：`POST /api/spec/upsert` 一次调用落一份完整规格（模块、集合路径、环境与端点），与 MCP 工具 `spec_upsert` 落的是同一份东西。
+MCP 客户端连接 `http://host:<MCP 端口>/mcp`，带 `Authorization: Bearer <口令>`。监听地址写 `127.0.0.1` 时只在本机可达；开放到局域网要开「允许远程访问」并填 Host 与 Origin 白名单，空名单意味着拒绝一切非回环 Host。
 
 ### 反向代理
 
@@ -285,14 +251,14 @@ sp.example.com {
 }
 ```
 
-前缀只由服务端处理：整棵路由树（`/api/*`、`/healthz`、`/api/healthz`）一起放进 `/sp` 下，单页应用外壳的资源引用也按实际前缀改写。设置前缀后健康检查移到 `/sp/healthz`。
+设置前缀后健康检查移到 `/sp/healthz`。
 
 ### 安全约束
 
 - **`SIMPLE_POST_WEB_PASSWORD` 必须设置。** 口令为空时鉴权中间件不生效，`/api/*` 与 MCP 端口对所有能连到的调用方开放；容器监听 `0.0.0.0`，这个口令是唯一的访问控制。
 - **不要把口令写成空串。** 服务端判断的是变量有没有被设置，不是值是否为空：写成 `""` 会变成鉴权开启且要求空口令，所有 `/api/*` 返回 401。
-- 健康检查 `/healthz`、`/api/healthz`（主端口）与 `/mcp/healthz`（MCP 端口）始终免认证；`/assets/*` 与单页应用外壳同样免认证，否则带口令的部署打不开页面。
-- **出站通道只有三条，同受 `core::http_executor::OutboundPolicy` 管辖**：`POST /api/http/send`、`POST /api/http/stream`（SSE）、`POST /api/ws/sessions`（WebSocket）。只放行 `http` / `https`；`ws://` / `wss://` 先映射成 `http://` / `https://` 再走同一个检查。默认不拦私网地址，公网或共享部署请设 `SIMPLE_POST_BLOCK_PRIVATE_NET=1`。
+- 健康检查与 `/assets/*`、单页应用外壳免认证，否则带口令的部署打不开页面。
+- 出站只有 `/api/http/send`、`/api/http/stream`、`/api/ws/sessions` 三条通道，只放行 `http` / `https`；公网或共享部署请设 `SIMPLE_POST_BLOCK_PRIVATE_NET=1`。
 
 ## 技术结构
 
@@ -309,13 +275,7 @@ sp.example.com {
 
 依赖方向单向：`simple-post`（Tauri）→ `simple-post-server` → `simple-post-core`。`src-tauri` 无条件链接 `tauri`，会把 GTK 与 WebKit 拖进 Linux 构建，服务宿主因此单独拆成一个 crate。
 
-## 贡献
-
-开发规范、架构约定与高风险点（数据库迁移、MCP 两道校验、双通道实现的五处协同）写在 [`AGENTS.md`](AGENTS.md) 里。协作流程见 [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md)。提交前跑一次 `npm run check` 即可覆盖全部本地门禁。
-
-MIT 许可。
-
-## 友链
+## 社区
 
 <div align="center">
 
@@ -324,3 +284,11 @@ MIT 许可。
 <a href="https://linux.do/">LINUX DO</a>
 
 </div>
+
+### 贡献者
+
+<a href="https://github.com/Nnyjk/simple-post/graphs/contributors"><img src="https://contrib.rocks/image?repo=Nnyjk/simple-post" alt="贡献者" /></a>
+
+欢迎提交 Issue 与 PR。开发规范、架构约定与高风险点（数据库迁移、MCP 两道校验、双通道实现的五处协同）写在 [`AGENTS.md`](AGENTS.md) 里，协作流程见 [`.github/CONTRIBUTING.md`](.github/CONTRIBUTING.md)。提交前跑一次 `npm run check` 即可覆盖全部本地门禁。
+
+MIT 许可。
