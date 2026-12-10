@@ -309,12 +309,7 @@ export const createUiPrefs: StateCreator<AppState, [], [], UiPrefs> = (set, get)
   responseHistoryKeep: RESPONSE_HISTORY_KEEP_DEFAULT,
   githubMirror: readGithubMirror(),
 
-  /**
-   * 换主题。只写 localStorage——主题是渲染层的事，后端读不到也不需要。
-   *
-   * 合并而不是整份替换：这份偏好里还有「上次停留的项目」，整份替换会把它抹掉，于是换一次
-   * 主题就让刷新后回到欢迎页。
-   */
+  /** 换某个接口的工作面。会话内有效，不写偏好；回到 `work` 即删掉这一条。 */
   setEndpointSurface: (endpointId, surface) =>
     set((s) => {
       // 回到 `work` 就删掉这一条：缺席与 `'work'` 同义，留着只会让映射无限长。
@@ -326,6 +321,12 @@ export const createUiPrefs: StateCreator<AppState, [], [], UiPrefs> = (set, get)
       }
       return { endpointSurfaces: { ...s.endpointSurfaces, [endpointId]: surface } };
     }),
+  /**
+   * 换主题。只写 localStorage——主题是渲染层的事，后端读不到也不需要。
+   *
+   * 合并而不是整份替换：这份偏好里还有「上次停留的项目」，整份替换会把它抹掉，于是换一次
+   * 主题就让刷新后回到欢迎页。
+   */
   setTheme: (t) => {
     set({ theme: t });
     savePrefs({ ...loadPrefs(), theme: t });

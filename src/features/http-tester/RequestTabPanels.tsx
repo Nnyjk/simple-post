@@ -5,7 +5,7 @@ import { PathParamsEditor } from './PathParamsEditor';
 import { BodyEditor } from './BodyEditor-lazy';
 import { AuthEditor } from './AuthEditor';
 import { DocsEditor } from './DocsEditor-lazy';
-import { SchemaSection } from './SchemaSection';
+import { SchemaSection } from './SchemaSection-lazy';
 import { ResponseEditor } from './ResponseEditor-lazy';
 import { ScriptPanel } from './ScriptPanel';
 import { GraphQlPanel, type GraphQlPanelTools } from './GraphQlPanel';
