@@ -9,12 +9,14 @@ import type {
   TlsSettings,
 } from '@/types/domain';
 import type { EndpointDraft } from '@/stores/store-types';
+import type { EndpointSurface } from '@/stores/slices/ui-prefs';
 import type { TabUploadProgress } from '@/stores/slices/ui-response';
 import type { FormatResult } from '@/lib/utils';
 import { EndpointBreadcrumb } from '../EndpointBreadcrumb';
 import { EndpointHeader } from '../EndpointHeader';
 import { RequestUrlBar } from '../RequestUrlBar';
 import { RequestTabPanels } from '../RequestTabPanels';
+import { EndpointDocs } from '../EndpointDocs-lazy';
 import type { GraphQlPanelTools } from '../GraphQlPanel';
 import { type VarEntry } from '../var-hint';
 import type { BaseUrlSelection } from '../BaseUrlPicker';
@@ -69,6 +71,8 @@ export function TesterShell({
   tabItems,
   tab,
   onTabChange,
+  surface,
+  onSurfaceChange,
   headerSuggestions,
   validationError,
   pathParamError,
@@ -137,6 +141,9 @@ export function TesterShell({
   tabItems: TabItem[];
   tab: TesterTabId;
   onTabChange: (id: TesterTabId) => void;
+  /** 当前工作面：工作模式编辑并发送，文档模式只展示定义与一次示例调用。 */
+  surface: EndpointSurface;
+  onSurfaceChange: (next: EndpointSurface) => void;
   headerSuggestions: KeySuggestion[];
   /** 校验失败的原因。 */
   validationError: string | null;
@@ -175,6 +182,8 @@ export function TesterShell({
 }) {
   // 响应页上要显示的那块面板：WS 优先（协议互斥，两者不会同时给）。
   const responsePanel = tab === 'response' ? (wsSurface ?? responseSurface) : null;
+  // 文档模式：整块工作面只剩「这个接口是什么样」，故地址栏、页签条与各编辑页一起让位。
+  const docs = surface === 'docs';
   return (
     <section className="flex h-full min-w-0 flex-1 flex-col">
       {/* 面包屑 —— 与设置面板的 `设置 › 连接` 同一写法，在一屏内回答「我在树的哪里」。
@@ -193,45 +202,48 @@ export function TesterShell({
         saveEndpointName={saveEndpointName}
         saveEndpointDescription={saveEndpointDescription}
         patchDraft={patchDraft}
+        surface={surface}
+        onSurfaceChange={onSurfaceChange}
       />
 
       {/* URL 栏：方法、地址来源选择器、地址输入框与发送 / 保存 / 复制 cURL。
           WebSocket 自带一条地址栏（`wsUrlBar`）占这里，故两种协议的纵向次序都是
           面包屑 → 接口头 → 地址栏 → 页签条 → 面板；同一槽位只出现一个。 */}
-      {wsUrlBar ?? (
-        <RequestUrlBar
-          protocol={protocol}
-          method={method}
-          resolvedBaseUrl={resolvedBaseUrl}
-          moduleBaseUrl={moduleBaseUrl}
-          selection={selection}
-          isCustomUrl={isCustomUrl}
-          liveUrl={liveUrl}
-          urlInputRef={urlInputRef}
-          sendBtnRef={sendBtnRef}
-          playIconRef={playIconRef}
-          copyCurlBtnRef={copyCurlBtnRef}
-          requestPending={requestPending}
-          curlFlash={curlFlash}
-          dirty={dirty}
-          isDraft={isDraft}
-          varEntries={varEntries}
-          envName={envName}
-          onProtocolChange={onProtocolChange}
-          onMethodChange={onMethodChange}
-          onSelectionChange={onSelectionChange}
-          onUrlChange={onUrlChange}
-          onSend={onSend}
-          onSave={onSave}
-          onCopyCurl={onCopyCurl}
-        />
-      )}
+      {!docs &&
+        (wsUrlBar ?? (
+          <RequestUrlBar
+            protocol={protocol}
+            method={method}
+            resolvedBaseUrl={resolvedBaseUrl}
+            moduleBaseUrl={moduleBaseUrl}
+            selection={selection}
+            isCustomUrl={isCustomUrl}
+            liveUrl={liveUrl}
+            urlInputRef={urlInputRef}
+            sendBtnRef={sendBtnRef}
+            playIconRef={playIconRef}
+            copyCurlBtnRef={copyCurlBtnRef}
+            requestPending={requestPending}
+            curlFlash={curlFlash}
+            dirty={dirty}
+            isDraft={isDraft}
+            varEntries={varEntries}
+            envName={envName}
+            onProtocolChange={onProtocolChange}
+            onMethodChange={onMethodChange}
+            onSelectionChange={onSelectionChange}
+            onUrlChange={onUrlChange}
+            onSend={onSend}
+            onSave={onSave}
+            onCopyCurl={onCopyCurl}
+          />
+        ))}
 
       {/* 保存失败会保留草稿与标签，重试就是再按一次保存 —— 但用户必须知道刚才那下
           什么都没做，否则点击看起来是坏的。草稿写入失败时 `addNode` 把真实错误吞成
           `null` 只记日志；已存接口被后端拒绝时原因由调用方带上来，故这条横幅是 UI 能
           给的全部信号。 */}
-      {draftSaveError && (
+      {!docs && draftSaveError && (
         <div
           role="alert"
           className="flex shrink-0 items-center gap-2 border-b border-border bg-destructive/10 px-4 py-1.5 text-xs text-destructive"
@@ -250,7 +262,7 @@ export function TesterShell({
 
       {/* 动态变量的定义没加载上来时，请求里那些 `{{name}}` 不会被替换，而界面上没有任何
           提示——用户只看到服务端回了一个与真实原因无关的错误。故这里把那条原因摆出来。 */}
-      {dynamicError && (
+      {!docs && dynamicError && (
         <div
           role="alert"
           className="flex shrink-0 items-center gap-2 border-b border-border bg-destructive/10 px-4 py-1.5 text-xs text-destructive"
@@ -264,31 +276,42 @@ export function TesterShell({
           填充自己，盖住分隔线并与之圆角相接。`bg-card/30` 与上方地址栏一致，
           `pt-1.5` 不配 `pb`，使条的下沿与分隔线齐平。WS 协议下也保留这条：帧挂在「响应」
           页，Auth / TLS / 路径参数仍是同一份请求定义，必须点得到。 */}
-      <div className="flex shrink-0 items-center gap-2 border-b border-border bg-card/30 px-4 pt-1.5">
-        <Tabs
-          variant="connected"
-          joinStripClass="bg-card/30"
-          items={tabItems}
-          value={tab}
-          onChange={(id) => onTabChange(id as TesterTabId)}
-        />
-        {/* WS 不走 Send（`sendActionFor('websocket') === 'none'`，连接按钮在地址栏里），
+      {!docs && (
+        <div className="flex shrink-0 items-center gap-2 border-b border-border bg-card/30 px-4 pt-1.5">
+          <Tabs
+            variant="connected"
+            joinStripClass="bg-card/30"
+            items={tabItems}
+            value={tab}
+            onChange={(id) => onTabChange(id as TesterTabId)}
+          />
+          {/* WS 不走 Send（`sendActionFor('websocket') === 'none'`，连接按钮在地址栏里），
             这条快捷键提示挂在这里只会指向一个不存在的动作。 */}
-        {protocol !== 'websocket' && (
-          <div className="ml-auto text-nano text-muted-foreground">
-            <span className="kbd">Ctrl</span> + <span className="kbd">Enter</span> 发送
-          </div>
-        )}
-      </div>
+          {protocol !== 'websocket' && (
+            <div className="ml-auto text-nano text-muted-foreground">
+              <span className="kbd">Ctrl</span> + <span className="kbd">Enter</span> 发送
+            </div>
+          )}
+        </div>
+      )}
 
       {/* 页签内容区。WS / SSE 只替换「响应页」的内容 —— 事件流与帧不是响应定义编辑器该
           显示的东西，而 Params / Headers / Body / Auth / TLS / 路径参数这些页仍要能编辑，
           因为两种协议都复用 HTTP 的请求定义。切回 HTTP 时这个位置回到 `RequestTabPanels`
           的响应页，定义数据没动。 */}
-      {responsePanel !== null ? (
+      {docs ? (
+        <EndpointDocs endpointId={endpointId} schema={effective.body.schema ?? ''} />
+      ) : responsePanel !== null ? (
         <div className="min-h-0 flex-1">{responsePanel}</div>
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto">
+        <div
+          className={
+            // 请求体与文档页各自管理内部滚动（编辑器 / 编辑区 + 定义区），外层不再叠一层。
+            tab === 'body' || tab === 'docs'
+              ? 'flex min-h-0 flex-1 flex-col'
+              : 'min-h-0 flex-1 overflow-y-auto'
+          }
+        >
           <RequestTabPanels
             tab={tab}
             graphql={graphql}

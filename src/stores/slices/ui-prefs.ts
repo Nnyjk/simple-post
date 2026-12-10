@@ -218,8 +218,17 @@ export const REQUEST_SETTINGS_DEFAULTS: RequestSettings = {
   },
 };
 
+/** 接口工作面的两种模式：工作（编辑并发送）与文档（只读展示定义与示例）。 */
+export type EndpointSurface = 'work' | 'docs';
+
 export interface UiPrefsState {
   theme: Theme;
+  /**
+   * 各接口的工作面（工作 / 文档）。会话内有效、不落盘：它是这一次阅读的姿势，不是接口
+   * 自己的属性，也不该跟着接口存进库里。按接口记，是因为「我在看这个接口的文档」不该
+   * 顺带把下一个打开的接口也变成只读面。缺席即 `work`。
+   */
+  endpointSurfaces: Record<string, EndpointSurface>;
   requestSettings: RequestSettings;
   /**
    * 每个接口保留多少条**未收藏**的发送历史。存在后端的 `preferences` 表里
@@ -235,6 +244,7 @@ export interface UiPrefsState {
 
 export interface UiPrefsActions {
   setTheme: (t: Theme) => void;
+  setEndpointSurface: (endpointId: string, surface: EndpointSurface) => void;
   updateRequestSettings: (patch: Partial<RequestSettings>) => void;
   /** 改保留条数。服务端会立刻按新条数裁一遍库里的行，本地列表也随之裁。 */
   updateResponseHistoryKeep: (keep: number) => void;
@@ -294,6 +304,7 @@ export async function loadResponseHistoryKeep(): Promise<number> {
 
 export const createUiPrefs: StateCreator<AppState, [], [], UiPrefs> = (set, get) => ({
   theme: initialTheme,
+  endpointSurfaces: {},
   requestSettings: REQUEST_SETTINGS_DEFAULTS,
   responseHistoryKeep: RESPONSE_HISTORY_KEEP_DEFAULT,
   githubMirror: readGithubMirror(),
@@ -304,6 +315,17 @@ export const createUiPrefs: StateCreator<AppState, [], [], UiPrefs> = (set, get)
    * 合并而不是整份替换：这份偏好里还有「上次停留的项目」，整份替换会把它抹掉，于是换一次
    * 主题就让刷新后回到欢迎页。
    */
+  setEndpointSurface: (endpointId, surface) =>
+    set((s) => {
+      // 回到 `work` 就删掉这一条：缺席与 `'work'` 同义，留着只会让映射无限长。
+      if (surface === 'work') {
+        if (!(endpointId in s.endpointSurfaces)) return {};
+        const next = { ...s.endpointSurfaces };
+        delete next[endpointId];
+        return { endpointSurfaces: next };
+      }
+      return { endpointSurfaces: { ...s.endpointSurfaces, [endpointId]: surface } };
+    }),
   setTheme: (t) => {
     set({ theme: t });
     savePrefs({ ...loadPrefs(), theme: t });

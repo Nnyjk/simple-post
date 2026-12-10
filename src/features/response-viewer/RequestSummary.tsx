@@ -17,10 +17,14 @@ import { utf8Bytes } from '@/lib/base64';
 export function RequestSummary({
   request,
   response,
+  compact = false,
 }: {
   request: StoredRequestSnapshot | null;
   /** 那次响应。缺席时（还没发过）只有请求那一半的信息。 */
   response?: ApiResponse | null;
+  /** 紧凑：省掉「请求详情」小标题与「常规」段。文档页把方法 / 地址 / 状态画在卡片头上，
+   *  这里再画一遍就是同一行信息的两份。 */
+  compact?: boolean;
 }) {
   if (!request) {
     return (
@@ -40,12 +44,14 @@ export function RequestSummary({
 
   return (
     <div className="flex flex-col gap-4 px-3 py-3">
-      <div className="flex items-center gap-1.5">
-        <span className="label-caps">请求详情</span>
-        <span className="text-nano text-faint">这一次实际发出去的内容</span>
-      </div>
+      {!compact && (
+        <div className="flex items-center gap-1.5">
+          <span className="label-caps">请求详情</span>
+          <span className="text-nano text-faint">这一次实际发出去的内容</span>
+        </div>
+      )}
 
-      <GeneralSection request={request} response={response ?? null} />
+      {!compact && <GeneralSection request={request} response={response ?? null} />}
       <QuerySection url={request.url} />
       <HeadersSection headers={request.headers} />
       <BodySection body={request.body} contentType={contentTypeOf(request.headers)} />
@@ -201,7 +207,7 @@ function BodySection({ body, contentType }: { body: string | null; contentType: 
 
   return (
     <Section title="请求体">
-      <pre className="m-0 max-h-72 overflow-auto whitespace-pre-wrap break-all rounded bg-muted/30 p-2 font-mono text-micro leading-relaxed text-foreground/85">
+      <pre className="m-0 max-h-72 overflow-auto overscroll-contain whitespace-pre-wrap break-all rounded bg-muted/30 p-2 font-mono text-micro leading-relaxed text-foreground/85">
         {text}
       </pre>
     </Section>

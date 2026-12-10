@@ -33,6 +33,8 @@ export interface JsonTreeViewProps {
    * 树是藏不住菜单的，留着它还能从看不见的树上取值、还会截走 Escape。
    */
   active?: boolean;
+  /** 追加到滚动容器上的类，用来覆盖默认的 `px-2` / `overscroll-contain`（文档页嵌在整页滚动里）。 */
+  className?: string;
 }
 
 /** 标量按类型取色：字符串暖绿、数字橙、布尔与 null 蓝，与编辑器的 JSON 高亮同一族。 */
@@ -48,7 +50,7 @@ function scalarClass(value: JsonValue): string {
  * 响应体与请求体两侧共用它：它只认文本与换行开关，不读 store、不依赖任何 feature。
  * 右键条目的复制目标都是那一行的节点，故菜单不需要知道树的形状。
  */
-export function JsonTreeView({ root, wrap = false, active = true }: JsonTreeViewProps) {
+export function JsonTreeView({ root, wrap = false, active = true, className }: JsonTreeViewProps) {
   const [expanded, setExpanded] = useState<Set<string>>(
     () => new Set(root ? defaultExpandedPaths(root) : []),
   );
@@ -197,8 +199,9 @@ export function JsonTreeView({ root, wrap = false, active = true }: JsonTreeView
         className={cn(
           // 工具条让出的那一条由宿主容器负责（`PrettyView` / `JsonBody` 的外层 `pt-11`），
           // 树只留一点点与首行之间的呼吸，否则两处各让一次，首行会被推得太远。
-          'min-h-0 flex-1 overflow-y-auto px-2 pb-2 pt-1 font-mono text-xs',
+          'min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2 pt-1 font-mono text-xs',
           wrap ? 'overflow-x-hidden' : 'overflow-x-auto',
+          className,
         )}
       >
         {/* 不换行时列宽由最长的那行撑开，横向滚动条因此落在本容器上；换行时列宽锁在容器

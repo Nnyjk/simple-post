@@ -16,8 +16,6 @@ import { listVars } from '@/lib/url';
 import { useIsDark } from '@/lib/theme';
 import { lightCodeTheme } from '@/lib/codemirror-themes';
 import { gsap, motionSafe, useGSAP } from '@/lib/gsap';
-import { parseSchemaView } from '@/lib/schema-view';
-import { SchemaTable } from './SchemaTable';
 import { changedRange } from './model/changedRange';
 import type { TabUploadProgress } from '@/stores/slices/ui-response';
 import { BinaryBodyEditor, FormFieldsEditor, MultipartPartsEditor } from './BodyTables';
@@ -68,9 +66,9 @@ const BODY_TABS: { id: BodyMode; label: string }[] = [
 ];
 
 /**
- * 请求体编辑区 —— 左右两栏。左栏是**这一次发什么**（模式页签、Content-Type 说明、
- * 载荷编辑器），右栏是**这个接口接受什么**（JSON Schema）。两者回答不同的问题，
- * 故各有一个编辑器；合成一个编辑器时两种内容会挤在同一段 JSON 里互相覆盖。
+ * 请求体编辑区 —— **这一次发什么**（模式页签、Content-Type 说明、载荷编辑器）。
+ * 「这个接口接受什么」（JSON Schema）不住在这里 —— 它在文档模式那一页，两者共用同一份
+ * `RequestBody` 但各有一个编辑器；合成一个编辑器时两种内容会挤在同一段 JSON 里互相覆盖。
  */
 export function BodyEditor({
   value,
@@ -105,137 +103,8 @@ export function BodyEditor({
     setBodyView('tree');
   }, [value.content, value.mode]);
 
-  return (
-    <div className="flex h-full min-h-0 max-h-[70vh] gap-4 px-4 py-3">
-      {/* 左栏：这一次实际发出的载荷。 */}
-      <div className="flex min-h-0 min-w-0 w-1/2 flex-col gap-2 overflow-y-auto">
-        <div className="flex flex-wrap items-center gap-2">
-          <Tabs
-            items={BODY_TABS.map((t) => ({ id: t.id, label: t.label }))}
-            value={value.mode}
-            onChange={(id) => {
-              onChange({ ...value, mode: id as BodyMode });
-            }}
-          />
-        </div>
-        <p className="text-nano text-muted-foreground">{contentTypeText(value.mode)}</p>
-        {value.mode === 'none' ? (
-          <NoBodyHint />
-        ) : value.mode === 'form' ? (
-          <FormFieldsEditor
-            content={value.content}
-            onChange={(content) => onChange({ ...value, content })}
-            varEntries={varEntries}
-            envName={envName}
-          />
-        ) : value.mode === 'multipart' ? (
-          <MultipartPartsEditor
-            // 换标签时重置整张表的界面状态（行槽位、在途读取）：分片内容随草稿变，行槽位
-            // 与读取不该跨标签沿用。
-            key={endpointId}
-            content={value.content}
-            onChange={(content) => onChange({ ...value, content })}
-            varEntries={varEntries}
-            envName={envName}
-            uploadProgress={uploadProgress}
-          />
-        ) : value.mode === 'binary' ? (
-          <BinaryBodyEditor
-            content={value.content}
-            onChange={(content) => onChange({ ...value, content })}
-          />
-        ) : value.mode === 'json' ? (
-          <JsonBody
-            value={value}
-            onChange={onChange}
-            validationError={validationError}
-            onFormatResult={onFormatResult}
-            varEntries={varEntries}
-            envName={envName}
-            view={bodyView}
-            onViewChange={(view) => {
-              userPickedBodyView.current = true;
-              setBodyView(view);
-            }}
-            onUserPick={() => {
-              userPickedBodyView.current = true;
-            }}
-          />
-        ) : (
-          <BodyContent
-            value={value}
-            onChange={onChange}
-            validationError={validationError}
-            varEntries={varEntries}
-            envName={envName}
-          />
-        )}
-      </div>
-
-      {/* 右栏：文档里那份参数定义。 */}
-      <div className="flex min-h-0 min-w-0 w-1/2 flex-col gap-2 overflow-y-auto border-l border-border pl-4">
-        <SchemaSection
-          value={value.schema ?? ''}
-          onChange={(schema) => onChange({ ...value, schema: schema || undefined })}
-        />
-      </div>
-    </div>
-  );
-}
-
-/** 当前模式对应的 Content-Type 说明。 */
-function contentTypeText(mode: BodyMode): string {
-  if (mode === 'json') return 'Content-Type: application/json';
-  if (mode === 'form') return 'Content-Type: application/x-www-form-urlencoded';
-  // boundary 每次发送现生成，故这里不能写死整条 Content-Type
-  if (mode === 'multipart') {
-    return 'Content-Type: multipart/form-data（boundary 发送时生成）· 分片填表格';
-  }
-  if (mode === 'xml') return 'Content-Type: application/xml';
-  if (mode === 'raw') return 'Content-Type: text/plain';
-  if (mode === 'binary') return 'Content-Type: 取所选文件的类型，缺省 application/octet-stream';
-  return '此请求没有请求体';
-}
-
-/** 左栏在 none 模式下的提示。 */
-function NoBodyHint() {
-  return (
-    <EmptyHint className="flex h-32 items-center justify-center text-sm">此请求无 body</EmptyHint>
-  );
-}
-
-/** 载荷区的两档视图：树只读，Raw 可编辑。 */
-type BodyViewMode = 'tree' | 'raw';
-
-/**
- * json 载荷区 —— 树 / Raw 两档。
- *
- * 树只读展示这份载荷的结构，Raw 是可编辑的 CodeMirror，故写回只发生在 Raw。工具条挂在
- * 本容器的右上角，两档共用同一排按钮。
- */
-function JsonBody({
-  value,
-  onChange,
-  validationError,
-  onFormatResult,
-  varEntries,
-  envName,
-  view,
-  onViewChange,
-  onUserPick,
-}: {
-  value: RequestBody;
-  onChange: (body: RequestBody) => void;
-  validationError?: string | null;
-  onFormatResult?: (result: FormatResult) => void;
-  varEntries: VarEntry[];
-  envName?: string;
-  view: BodyViewMode;
-  onViewChange: (view: BodyViewMode) => void;
-  /** 用户动过 Raw 或挑过视图，此后视图不再自动切换。 */
-  onUserPick: () => void;
-}) {
-  // 自动换行默认关闭：树一旦折行，缩进层级就读不出来了。
+  // 载荷工具条（复制 / 换行 / 格式化）与「树 / Raw」开关住在左栏的表头里，故它们的状态
+  // 放在两档之上：两档共用同一排按钮，谁都不该独占。
   const [wrap, setWrap] = useState(false);
   // `busy` 是「剪贴板还没给结论」的那一段：这段时间里按钮要禁用，不然连点几次会排起
   // 一串写入，最后落到哪一个结果上取决于它们完成的先后。
@@ -279,7 +148,7 @@ function JsonBody({
     onFormatResult?.(result);
   };
 
-  const actions: FloatToolbarAction[] = [
+  const bodyActions: FloatToolbarAction[] = [
     {
       id: 'copy',
       label:
@@ -310,19 +179,162 @@ function JsonBody({
       onClick: () => setWrap((v) => !v),
       testId: 'wrap-body-btn',
     },
+    // 树本身已经是结构化的，格式化只对 Raw 里那段文本有意义。
+    ...(bodyView === 'raw'
+      ? [
+          {
+            id: 'format',
+            label: '格式化',
+            icon: <Wand2 className="h-3.5 w-3.5" />,
+            onClick: handleFormat,
+            disabled: !value.content.trim(),
+            testId: 'format-body-btn',
+          },
+        ]
+      : []),
   ];
-  // 树本身已经是结构化的，格式化只对 Raw 里那段文本有意义。
-  if (view === 'raw') {
-    actions.push({
-      id: 'format',
-      label: '格式化',
-      icon: <Wand2 className="h-3.5 w-3.5" />,
-      onClick: handleFormat,
-      disabled: !value.content.trim(),
-      testId: 'format-body-btn',
-    });
-  }
 
+  return (
+    <div className="flex h-full min-h-0 gap-4 px-4 py-3">
+      {/* 左栏：这一次实际发出的载荷。 */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain">
+        <div className="flex flex-wrap items-center gap-2">
+          <Tabs
+            items={BODY_TABS.map((t) => ({ id: t.id, label: t.label }))}
+            value={value.mode}
+            onChange={(id) => {
+              onChange({ ...value, mode: id as BodyMode });
+            }}
+          />
+        </div>
+        {/* 「树 / Raw」与工具条并进这一行：原来这个开关自己占一行，把载荷区又抬高 40 px。
+            两者都靠右，左边的 Content-Type 说明留出 `min-w-0` 自行截断 —— 右栏展开时
+            这一行只有一半宽，它们不能被挤到下一行去。 */}
+        <div className="flex items-center gap-2">
+          <p className="min-w-0 truncate text-nano text-muted-foreground">
+            {contentTypeText(value.mode)}
+          </p>
+          {value.mode === 'json' && (
+            <div className="ml-auto flex shrink-0 items-center gap-2">
+              <Tabs
+                variant="segmented"
+                items={[
+                  { id: 'tree', label: '树' },
+                  { id: 'raw', label: 'Raw' },
+                ]}
+                value={bodyView}
+                onChange={(id) => {
+                  userPickedBodyView.current = true;
+                  setBodyView(id as BodyViewMode);
+                }}
+              />
+              <FloatToolbar inline actions={bodyActions} />
+            </div>
+          )}
+        </div>
+        {value.mode === 'none' ? (
+          <NoBodyHint />
+        ) : value.mode === 'form' ? (
+          <FormFieldsEditor
+            content={value.content}
+            onChange={(content) => onChange({ ...value, content })}
+            varEntries={varEntries}
+            envName={envName}
+          />
+        ) : value.mode === 'multipart' ? (
+          <MultipartPartsEditor
+            // 换标签时重置整张表的界面状态（行槽位、在途读取）：分片内容随草稿变，行槽位
+            // 与读取不该跨标签沿用。
+            key={endpointId}
+            content={value.content}
+            onChange={(content) => onChange({ ...value, content })}
+            varEntries={varEntries}
+            envName={envName}
+            uploadProgress={uploadProgress}
+          />
+        ) : value.mode === 'binary' ? (
+          <BinaryBodyEditor
+            content={value.content}
+            onChange={(content) => onChange({ ...value, content })}
+          />
+        ) : value.mode === 'json' ? (
+          <JsonBody
+            value={value}
+            onChange={onChange}
+            validationError={validationError}
+            varEntries={varEntries}
+            envName={envName}
+            view={bodyView}
+            wrap={wrap}
+            onUserPick={() => {
+              userPickedBodyView.current = true;
+            }}
+          />
+        ) : (
+          <BodyContent
+            value={value}
+            onChange={onChange}
+            validationError={validationError}
+            varEntries={varEntries}
+            envName={envName}
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** 当前模式对应的 Content-Type 说明。 */
+function contentTypeText(mode: BodyMode): string {
+  if (mode === 'json') return 'Content-Type: application/json';
+  if (mode === 'form') return 'Content-Type: application/x-www-form-urlencoded';
+  // boundary 每次发送现生成，故这里不能写死整条 Content-Type
+  if (mode === 'multipart') {
+    return 'Content-Type: multipart/form-data（boundary 发送时生成）· 分片填表格';
+  }
+  if (mode === 'xml') return 'Content-Type: application/xml';
+  if (mode === 'raw') return 'Content-Type: text/plain';
+  if (mode === 'binary') return 'Content-Type: 取所选文件的类型，缺省 application/octet-stream';
+  return '此请求没有请求体';
+}
+
+/** 左栏在 none 模式下的提示。 */
+function NoBodyHint() {
+  return (
+    <EmptyHint className="flex h-32 items-center justify-center text-sm">此请求无 body</EmptyHint>
+  );
+}
+
+/** 载荷区的两档视图：树只读，Raw 可编辑。 */
+type BodyViewMode = 'tree' | 'raw';
+
+/**
+ * json 载荷区 —— 树 / Raw 两档。
+ *
+ * 树只读展示这份载荷的结构，Raw 是可编辑的 CodeMirror，故写回只发生在 Raw。切换开关与
+ * 工具条在 `BodyEditor` 的表头里，本组件只剩两档内容本身。
+ */
+function JsonBody({
+  value,
+  onChange,
+  validationError,
+  varEntries,
+  envName,
+  view,
+  wrap,
+  onUserPick,
+}: {
+  value: RequestBody;
+  onChange: (body: RequestBody) => void;
+  validationError?: string | null;
+  varEntries: VarEntry[];
+  envName?: string;
+  view: BodyViewMode;
+  /** 长行是否折行：树与 Raw 共用这一个开关。 */
+  wrap: boolean;
+  /** 用户动过 Raw，此后视图不再自动切换。 */
+  onUserPick: () => void;
+}) {
   // 树能不能渲染，判据必须与真正建树的那一个解析器同源。只调 `JSON.parse` 的话，
   // `parseJsonTree` 拒掉的文本（比如结尾多一个字符）会先被判成合法，树于是空白一片。
   // 一份文本只解析一次：`valid` 与树根都从这个结果取，解析开销落在内容变化那一刻。
@@ -331,20 +343,7 @@ function JsonBody({
   const treeRoot = parsed.ok ? parsed.root : null;
 
   return (
-    <div className="relative flex min-h-0 flex-col gap-1.5">
-      <FloatToolbar actions={actions} />
-      {/* 这一行右端空着，工具条浮在那里；行高与工具条齐平，内容不会被它压住。 */}
-      <div className="flex h-10 items-center">
-        <Tabs
-          variant="segmented"
-          items={[
-            { id: 'tree', label: '树' },
-            { id: 'raw', label: 'Raw' },
-          ]}
-          value={view}
-          onChange={(id) => onViewChange(id as BodyViewMode)}
-        />
-      </div>
+    <div className="relative flex min-h-0 flex-1 flex-col gap-1.5">
       {/* 校验徽标住在 Raw 的编辑器顶部，树这一档看不到它。这里补一条同源的行内提示，
           让「发送被拦下」的原因在只读视图里也读得到。 */}
       {view === 'tree' && validationError && (
@@ -647,140 +646,6 @@ function BodyContent({
         anchor={anchor}
         envName={envName}
       />
-    </div>
-  );
-}
-
-/** Schema 编辑区的两个视图。 */
-type SchemaViewMode = 'structure' | 'json';
-
-/**
- * Schema 编辑区初次打开时显示哪个视图。文本能解析成结构且非空就落在「结构」视图，
- * 解析不出来或还没写就落在「JSON」视图。
- */
-function initialSchemaView(text: string): SchemaViewMode {
-  const parsed = parseSchemaView(text);
-  return parsed.ok && text.trim() ? 'structure' : 'json';
-}
-
-/**
- * 请求体的 Schema 编辑区 —— 文档里那份「参数长什么样」的定义。
- *
- * - 与载荷编辑器分开：左栏是这一次发什么，本区是这个接口接受什么。
- * - 不参与发包（导出 OpenAPI 时才读它），写坏了不阻止发送与保存。
- * - 常驻不折叠：模式切成 none 之后 body 里的 schema 仍在，藏起来用户就删不掉它。
- * - 「结构」与「JSON」两个视图读写同一份文本（`value.schema`），故它们不会各说各话。
- */
-function SchemaSection({ value, onChange }: { value: string; onChange: (v: string) => void }) {
-  const isDark = useIsDark();
-  const [error, setError] = useState<string | null>(null);
-  const [view, setView] = useState<SchemaViewMode>(() => initialSchemaView(value));
-  // 用户是否自己选过视图。用户选过之后，视图不再由文本的解析状态决定，否则用户正在
-  // JSON 视图里改字，文本一改合法就被拽去结构视图，编辑器会从眼皮底下消失。
-  const userPickedView = useRef(false);
-
-  const parsed = useMemo(() => parseSchemaView(value), [value]);
-
-  // 文本改动后重新决定视图。
-  useEffect(() => {
-    if (!parsed.ok) {
-      // 解析不出来时只有 JSON 视图有东西可改，视图落回 JSON。
-      setView('json');
-      return;
-    }
-    if (userPickedView.current) return;
-    setView(value.trim() ? 'structure' : 'json');
-  }, [parsed, value]);
-
-  /** 这段文本是不是合法 JSON。空文本不算错 —— 那表示「没写」。 */
-  const parseError = (text: string): string | null => {
-    const trimmed = text.trim();
-    if (!trimmed) return null;
-    try {
-      JSON.parse(trimmed);
-      return null;
-    } catch (e) {
-      return (e as Error).message;
-    }
-  };
-
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      <div
-        className="mb-1.5 flex items-center gap-2 text-xs font-medium"
-        data-testid="body-schema-toggle"
-      >
-        Schema（文档定义，不参与发送）
-        <span className="text-nano font-normal text-muted-foreground">
-          这份接口接受什么参数，只用于文档与导出
-        </span>
-      </div>
-
-      <div className="mb-1.5 flex items-center gap-2">
-        <Tabs
-          variant="segmented"
-          items={[
-            { id: 'structure', label: '结构' },
-            { id: 'json', label: 'JSON' },
-          ]}
-          value={view}
-          onChange={(id) => {
-            userPickedView.current = true;
-            setView(id as SchemaViewMode);
-          }}
-        />
-        <span className="text-nano text-muted-foreground">
-          {view === 'structure' ? '按字段列出这份定义' : '直接编辑这段 JSON'}
-        </span>
-      </div>
-
-      {view === 'structure' ? (
-        <SchemaTable result={parsed} />
-      ) : (
-        <div className="relative">
-          <div className="overflow-hidden rounded-md border border-border">
-            <CodeMirror
-              value={value}
-              onChange={(v) => {
-                onChange(v);
-                // 用户在这个视图里改字，视图就以这里为准。
-                userPickedView.current = true;
-                // 改对了就消掉上一轮的结论；还没改对时保留它，直到下一次离开编辑器。
-                const next = parseError(v);
-                if (!next) setError(null);
-              }}
-              // 离开编辑器时判一次合法性。逐键判会让编辑到一半的 JSON 一直亮着错误。
-              onBlur={() => setError(parseError(value))}
-              extensions={[json()]}
-              theme={isDark ? oneDark : lightCodeTheme}
-              basicSetup={{
-                lineNumbers: true,
-                foldGutter: true,
-                highlightActiveLine: true,
-                highlightActiveLineGutter: true,
-              }}
-              height="200px"
-              className="text-sm"
-            />
-          </div>
-          {error && (
-            <div
-              role="status"
-              aria-live="polite"
-              className={cn(
-                'absolute right-2 top-2 z-10 flex max-w-[min(420px,60%)] items-center gap-1.5',
-                'rounded-full border px-2.5 py-1 text-micro shadow-md',
-                'border-destructive bg-destructive text-destructive-foreground',
-              )}
-              title={error}
-              data-testid="schema-status-pill"
-            >
-              <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden />
-              <span className="truncate font-mono">Schema JSON 格式有误：{error}</span>
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 }
