@@ -197,8 +197,8 @@ export function JsonTreeView({ root, wrap = false, active = true, className }: J
       </div>
       <div
         className={cn(
-          // 工具条让出的那一条由宿主容器负责（`PrettyView` / `JsonBody` 的外层 `pt-11`），
-          // 树只留一点点与首行之间的呼吸，否则两处各让一次，首行会被推得太远。
+          // 浮起的工具条让出的那一条由宿主容器负责（`PrettyView` 外层的 `pt-11`）；请求体页的
+          // 工具条是 `inline` 变体，不吃内容高度，故这里只留一点点与首行之间的呼吸。
           'min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-2 pt-1 font-mono text-xs',
           wrap ? 'overflow-x-hidden' : 'overflow-x-auto',
           className,

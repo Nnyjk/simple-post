@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { BookOpen, XCircle } from 'lucide-react';
 import { JsonTreeView } from '@/components/ui/json-tree-view';
 import { MethodPill } from '@/components/ui/method-pill';
@@ -27,10 +27,24 @@ export function EndpointDocs({ endpointId, schema }: { endpointId: string; schem
 
   // 与历史条同一条加载规则：还没有这份历史就去取一次。文档模式不挂 `ResponseHistory`，
   // 故这个读取不能指望它顺手做掉。
+  //
+  // 「还在取」是本地事实，不能靠 `history === undefined` 推：草稿接口从不入库
+  // （`loadResponseHistory` 直接返回），取失败也只记一条 warn，两种情况下 store 里永远
+  // 没有这个键，按缺席画骨架就会得到一块永不结束的脉冲。
+  const [pending, setPending] = useState(false);
   useEffect(() => {
-    if (!(endpointId in useAppStore.getState().responseHistory)) {
-      void loadResponseHistory(endpointId);
+    if (endpointId in useAppStore.getState().responseHistory) {
+      setPending(false);
+      return;
     }
+    let alive = true;
+    setPending(true);
+    void loadResponseHistory(endpointId).finally(() => {
+      if (alive) setPending(false);
+    });
+    return () => {
+      alive = false;
+    };
   }, [endpointId, loadResponseHistory]);
 
   const sample = useMemo<ResponseHistoryEntry | null>(() => {
@@ -51,13 +65,7 @@ export function EndpointDocs({ endpointId, schema }: { endpointId: string; schem
         <section className="flex flex-col gap-2" data-testid="endpoint-docs-sample">
           <h2 className="label-caps-strong">示例调用</h2>
           {/* 三态各自成立：还在取历史是「加载中」，取回来是空数组才是「还没有调用记录」。 */}
-          {history === undefined ? (
-            <DocsLoading />
-          ) : sample ? (
-            <SampleCall entry={sample} />
-          ) : (
-            <NoSampleHint />
-          )}
+          {pending ? <DocsLoading /> : sample ? <SampleCall entry={sample} /> : <NoSampleHint />}
         </section>
       </div>
     </div>
@@ -149,7 +157,14 @@ function SampleCall({ entry }: { entry: ResponseHistoryEntry }) {
         </div>
       )}
 
-      <div className="grid grid-cols-1 divide-y divide-border @[820px]:grid-cols-2 @[820px]:divide-x @[820px]:divide-y-0">
+      {/* 没送达的调用没有响应头与响应体可看：那一格是空的，写成「（空响应体）」会把
+          「没送到」说成「服务端回了空」，与上面的错误条各说一套。 */}
+      <div
+        className={cn(
+          'grid grid-cols-1 divide-y divide-border',
+          !failed && '@[820px]:grid-cols-2 @[820px]:divide-x @[820px]:divide-y-0',
+        )}
+      >
         <div className="min-w-0">
           <RequestSummary
             request={entry.request ?? null}
@@ -157,12 +172,14 @@ function SampleCall({ entry }: { entry: ResponseHistoryEntry }) {
             compact
           />
         </div>
-        <div className="min-w-0">
-          <div className="label-caps px-3 pt-3">响应头</div>
-          <HeadersView headers={response.headers} className="px-3 py-2" />
-          <div className="label-caps px-3">响应体</div>
-          <SampleBody entry={entry} />
-        </div>
+        {!failed && (
+          <div className="min-w-0">
+            <div className="label-caps px-3 pt-3">响应头</div>
+            <HeadersView headers={response.headers} className="px-3 py-2" />
+            <div className="label-caps px-3">响应体</div>
+            <SampleBody entry={entry} />
+          </div>
+        )}
       </div>
     </div>
   );

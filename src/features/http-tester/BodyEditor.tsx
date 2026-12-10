@@ -67,8 +67,10 @@ const BODY_TABS: { id: BodyMode; label: string }[] = [
 
 /**
  * 请求体编辑区 —— **这一次发什么**（模式页签、Content-Type 说明、载荷编辑器）。
- * 「这个接口接受什么」（JSON Schema）不住在这里 —— 它在文档模式那一页，两者共用同一份
- * `RequestBody` 但各有一个编辑器；合成一个编辑器时两种内容会挤在同一段 JSON 里互相覆盖。
+ *
+ * 「这个接口接受什么」（JSON Schema）不住在这里：编辑入口在工作模式的 `Docs` 页签，
+ * 文档模式那一面只读地展示同一份 `RequestBody.schema`。两份内容仍各有各的编辑器 ——
+ * 合成一个时两种 JSON 会互相覆盖。
  */
 export function BodyEditor({
   value,
@@ -195,8 +197,8 @@ export function BodyEditor({
   ];
 
   return (
-    <div className="flex h-full min-h-0 gap-4 px-4 py-3">
-      {/* 左栏：这一次实际发出的载荷。 */}
+    <div className="flex h-full min-h-0 flex-col px-4 py-3">
+      {/* 这一次实际发出的载荷。 */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-y-auto overscroll-contain">
         <div className="flex flex-wrap items-center gap-2">
           <Tabs
@@ -207,9 +209,8 @@ export function BodyEditor({
             }}
           />
         </div>
-        {/* 「树 / Raw」与工具条并进这一行：原来这个开关自己占一行，把载荷区又抬高 40 px。
-            两者都靠右，左边的 Content-Type 说明留出 `min-w-0` 自行截断 —— 右栏展开时
-            这一行只有一半宽，它们不能被挤到下一行去。 */}
+        {/* 「树 / Raw」与工具条并进这一行，左边的 Content-Type 说明留出 `min-w-0` 自行截断：
+            工具栏自己占一行会把载荷区抬高约 40 px，窄窗口里那一条就是看得见与看不见的区别。 */}
         <div className="flex items-center gap-2">
           <p className="min-w-0 truncate text-nano text-muted-foreground">
             {contentTypeText(value.mode)}
