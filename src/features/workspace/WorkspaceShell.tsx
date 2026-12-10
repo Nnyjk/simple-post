@@ -97,6 +97,10 @@ export function WorkspaceShell() {
     return s.endpointDrafts[id]?.protocol ?? s.endpointDetails[id]?.protocol ?? 'http';
   });
 
+  // 文档模式下 tester 独占整高：那一页自己就画「请求 + 响应」的示例，不需要下半截的响应区。
+  // 与 `HttpTester` 读同一份按接口记的工作面。
+  const docsSurface = useAppStore((s) => s.endpointSurfaces[s.activeTabId ?? ''] === 'docs');
+
   // 本地的分隔条状态 —— HttpTester（上）/ ResponseViewer（下）的比例。仅在当前标签是接口
   // 时有意义；项目 / 模块 / 集合标签的内容区是单一滚动区。
   const [basis, setBasis] = useState<string>('50%');
@@ -199,15 +203,17 @@ export function WorkspaceShell() {
       // tester 整棵卸载重挂 —— 请求页签复位到「参数」、CodeMirror 的撤销历史与滚动位置一起丢。
       // 两个形态的尺寸互斥（独占整高 vs 受分隔条控制），故只写其中一套 flex 属性。
       const stream = protocol === 'sse' || protocol === 'websocket';
+      // 流式协议与文档模式都不挂响应区：前者的面板在 tester 里，后者的示例在文档页里。
+      const fullPage = stream || docsSurface;
       return (
         <>
           <div
-            style={stream ? { flex: '1 1 0%' } : { flexBasis: basis, flexGrow: 0, flexShrink: 0 }}
+            style={fullPage ? { flex: '1 1 0%' } : { flexBasis: basis, flexGrow: 0, flexShrink: 0 }}
             className="flex min-h-0 flex-col"
           >
             <HttpTester />
           </div>
-          {!stream && (
+          {!fullPage && (
             <>
               <Splitter
                 direction="horizontal"

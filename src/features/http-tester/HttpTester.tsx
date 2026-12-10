@@ -5,6 +5,7 @@ import { type HttpMethod, type RequestProtocol } from '@/types/domain';
 import { type FormatResult } from '@/lib/utils';
 import { validateRequest, type RequestProblem } from '@/lib/request-validation';
 import { UNTITLED_ENDPOINT_NAME, type EndpointDraft } from '@/stores/store-types';
+import type { EndpointSurface } from '@/stores/slices/ui-prefs';
 import { buildHeaderSuggestions } from '@/lib/common-headers';
 import { useHttpTesterMotion } from './useHttpTesterMotion';
 import { useRequestActions, type SaveRejection } from './useRequestActions';
@@ -91,6 +92,13 @@ export function HttpTester() {
   const dynamicError = useAppStore((s) => s.dynamicError);
 
   const [tab, setTab] = useState<TesterTabId>('params');
+  // 工作面：工作模式编辑并发送，文档模式只展示定义与一次示例调用。住在 store 里而不是
+  // 本组件，是因为这一栏之外的 `WorkspaceShell` 也要知道它（文档模式占满整高、不挂响应区）。
+  // 按接口记：缺席即 `work`。
+  const surface = useAppStore(
+    (s): EndpointSurface => s.endpointSurfaces[endpoint?.id ?? s.activeTabId ?? ''] ?? 'work',
+  );
+  const setEndpointSurface = useAppStore((s) => s.setEndpointSurface);
   const [curlFlash, setCurlFlash] = useState(false);
 
   // URL/method 草稿存在 store（`endpointDrafts[endpointId]`）而非本地 state，切走再切回
@@ -664,6 +672,8 @@ export function HttpTester() {
         tabItems,
         tab: panelTab,
         onTabChange: setTab,
+        surface,
+        onSurfaceChange: (next) => setEndpointSurface(endpoint.id, next),
       }}
       {...{
         // WS 的地址栏与面板分两处：地址栏占 HTTP `RequestUrlBar` 的槽位（页签条之上），

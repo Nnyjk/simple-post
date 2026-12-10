@@ -174,7 +174,7 @@ export function ResponseViewer() {
     return (
       <section className="flex h-full min-h-0 flex-col">
         <div className="flex min-h-0 flex-1 border-t border-border bg-card/30">
-          <aside className="w-[38%] min-w-0 shrink-0 overflow-y-auto border-r border-border">
+          <aside className="w-[38%] min-w-0 shrink-0 overflow-y-auto overscroll-contain border-r border-border">
             <RequestSummary request={request} response={response} />
           </aside>
           <div className="flex min-w-0 flex-1 items-center justify-center">
@@ -271,7 +271,7 @@ export function ResponseViewer() {
 
       {/* 左栏：这次发出去的请求；右栏：收回来的响应。 */}
       <div className="flex min-h-0 flex-1">
-        <aside className="w-[38%] min-w-0 shrink-0 overflow-y-auto border-r border-border">
+        <aside className="w-[38%] min-w-0 shrink-0 overflow-y-auto overscroll-contain border-r border-border">
           <RequestSummary request={request} response={response} />
         </aside>
 
@@ -315,7 +315,7 @@ export function ResponseViewer() {
           </div>
 
           {/* 响应体 */}
-          <div className="min-h-0 flex-1 overflow-auto">
+          <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
             {view === 'pretty' &&
               (kind === 'json' ? (
                 <PrettyView

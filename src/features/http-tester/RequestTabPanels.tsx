@@ -5,6 +5,7 @@ import { PathParamsEditor } from './PathParamsEditor';
 import { BodyEditor } from './BodyEditor-lazy';
 import { AuthEditor } from './AuthEditor';
 import { DocsEditor } from './DocsEditor-lazy';
+import { SchemaSection } from './SchemaSection';
 import { ResponseEditor } from './ResponseEditor-lazy';
 import { ScriptPanel } from './ScriptPanel';
 import { GraphQlPanel, type GraphQlPanelTools } from './GraphQlPanel';
@@ -112,7 +113,7 @@ export function RequestTabPanels({
   inheritedDisabledHint?: string;
 }) {
   return (
-    <div className="min-h-0 flex-1 overflow-y-auto">
+    <div className={tab === 'body' ? 'flex min-h-0 flex-1 flex-col' : 'min-h-0 flex-1'}>
       {tab === 'params' && (
         <KeyValueEditor
           items={params}
@@ -195,7 +196,22 @@ export function RequestTabPanels({
           />
         </>
       )}
-      {tab === 'docs' && <DocsEditor value={docs} onChange={(docs) => patchDraft({ docs })} />}
+      {tab === 'docs' && (
+        // 整页滚动：Markdown 编辑器是一个定高的框，定义区接在它下面。上面那一栏（tester
+        // 面板）只有一百多像素，再把两者各分一半会两边都看不清。
+        <div className="h-full min-h-0 overflow-y-auto overscroll-contain px-4 py-3">
+          <div className="flex flex-col gap-6">
+            <div className="h-72 overflow-hidden rounded-md border border-border">
+              <DocsEditor value={docs} onChange={(docs) => patchDraft({ docs })} />
+            </div>
+            {/* 请求体定义与 Markdown 文档同住这一页：两者都是「这个接口长什么样」。 */}
+            <SchemaSection
+              value={body.schema ?? ''}
+              onChange={(schema) => patchDraft({ body: { ...body, schema: schema || undefined } })}
+            />
+          </div>
+        </div>
+      )}
       {tab === 'response' && (
         <ResponseEditor value={responses} onChange={(responses) => patchDraft({ responses })} />
       )}

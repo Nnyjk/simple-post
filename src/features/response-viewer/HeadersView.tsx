@@ -1,7 +1,16 @@
+import { cn } from '@/lib/utils';
+
 /** 响应头的键值表。 */
-export function HeadersView({ headers }: { headers: Record<string, string> }) {
+export function HeadersView({
+  headers,
+  className,
+}: {
+  headers: Record<string, string>;
+  /** 覆盖默认的 `p-4`。文档页的示例卡要求左右内边距与相邻区块对齐。 */
+  className?: string;
+}) {
   return (
-    <div className="p-4">
+    <div className={cn('p-4', className)}>
       <table className="w-full text-sm">
         <tbody>
           {Object.entries(headers).map(([k, v]) => (

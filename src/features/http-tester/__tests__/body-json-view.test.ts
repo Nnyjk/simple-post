@@ -89,7 +89,9 @@ describe('请求体 json 载荷区：树 / Raw 两档', () => {
   });
 
   it('格式化只出现在 Raw 档，且由工具条承接', () => {
-    const rawAt = CODE.indexOf("if (view === 'raw') {");
+    // 档位条件与工具条现在都在 BodyEditor 的表头里（两档共用一排按钮），故这里找的是
+    // 那个条件本身，而不是它所在组件的名字。
+    const rawAt = CODE.indexOf("bodyView === 'raw'");
     assert.notEqual(rawAt, -1, '格式化按钮的档位条件不见了');
     assert.ok(
       CODE.slice(rawAt, rawAt + 400).includes("testId: 'format-body-btn'"),

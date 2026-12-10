@@ -21,6 +21,11 @@ export interface FloatToolbarAction {
 
 export interface FloatToolbarProps {
   actions: FloatToolbarAction[];
+  /**
+   * 就地排布，占一行里的一个格子，不用绝对定位。请求体页的载荷工具栏与「树 / Raw」开关
+   * 并排在同一行，故它不能浮在内容之上 —— 那一行本身就是给它的。
+   */
+  inline?: boolean;
   className?: string;
 }
 
@@ -28,15 +33,16 @@ export interface FloatToolbarProps {
  * 浮在内容区右上角的一排小图标按钮。
  *
  * 它只负责定位与提示，按钮的语义全在 `actions` 里 —— 响应体与请求体两侧因此共用同一
- * 个工具条，而不是各写一份。宿主容器必须是 `relative`；工具条浮在内容右上角之上。
+ * 个工具条，而不是各写一份。默认浮在内容右上角之上，宿主容器必须 `relative`；`inline`
+ * 时不定位，占所在行里的一个格子。
  */
-export function FloatToolbar({ actions, className }: FloatToolbarProps) {
+export function FloatToolbar({ actions, inline = false, className }: FloatToolbarProps) {
   return (
     <div
       data-testid="float-toolbar"
       className={cn(
-        'absolute right-2 top-2 flex items-center gap-0.5 rounded-md border border-border bg-card/90 p-0.5 shadow-sm backdrop-blur',
-        LAYER.popover,
+        'flex items-center gap-0.5 rounded-md border border-border bg-card/90 p-0.5 shadow-sm',
+        inline ? 'relative' : cn('absolute right-2 top-2 backdrop-blur', LAYER.popover),
         className,
       )}
     >
