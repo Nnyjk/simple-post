@@ -329,7 +329,17 @@ async fn tool_env_set_baseurl(state: &AppState, args: Value) -> Result<CallToolR
     // 那一格（环境 × 模块）由 `set_module_base_url` 写：整张 map 是一个 JSON 列，
     // 一次原子 UPDATE 才不会让读者看到半张 map。`rewrites` 缺席 = 那一格的规则不动，
     // `[]` 或全空白占位行 = 清空规则。
+    //
+    // 写之前核对模块归属：那一格以模块 id 为键，跨项目的模块 id 会让用户在自己的环境
+    // 里凭空多出一格不属于它的地址。
     let env = simple_post_core::db::with_tx(&state.pool, |c| {
+        let owner = simple_post_core::db::nodes::root_id_of(c, &a.module_id)?;
+        if owner != project_id {
+            return Err(AppError::PermissionDenied(format!(
+                "module `{}` belongs to project `{}`, not to the project of environment `{}`",
+                a.module_id, owner, a.env_id
+            )));
+        }
         simple_post_core::db::environments::set_module_base_url(
             c,
             &a.env_id,

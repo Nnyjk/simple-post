@@ -659,3 +659,64 @@ async fn collection_move_is_denied_when_the_source_project_lacks_write_access() 
         "denied move must not rewrite root_id"
     );
 }
+
+// =========================================================================
+// `collection_update` 的两道门：目标项目与补丁类型
+// =========================================================================
+//
+// `nodes::update` 带 `parent_id` 时会重挂整棵子树，故更新与移动一样同时动到两个
+// 项目；只查源项目时，目标项目的写权限形同虚设。
+
+#[tokio::test]
+async fn collection_update_is_denied_when_the_new_parent_project_lacks_write_access() {
+    let st = state();
+    seed_move_projects(&st, Permission::Full, Permission::Read);
+
+    let res = collection::tool_collection_update(
+        &st,
+        serde_json::json!({
+            "collection_id": "c_src",
+            "patch": { "parentCollectionId": "c_dst" }
+        }),
+    )
+    .await;
+    assert!(
+        matches!(res, Err(AppError::PermissionDenied(_))),
+        "改挂到只读项目必须被拒，得到 {res:?}"
+    );
+
+    let after = stored_node(&st, "c_src");
+    assert_eq!(
+        after.parent_id.as_deref(),
+        Some("m_src"),
+        "被拒的更新不得改父"
+    );
+    assert_eq!(after.root_id, "p_src", "被拒的更新不得改 root_id");
+}
+
+/// 补丁字段类型不对要报出字段名，且库里那一列保持原值 —— 静默当成「清空」会让
+/// 调用方以为改成功了。
+#[tokio::test]
+async fn collection_update_rejects_a_patch_field_of_the_wrong_type() {
+    let st = state();
+    seed_move_projects(&st, Permission::Full, Permission::Full);
+
+    let res = collection::tool_collection_update(
+        &st,
+        serde_json::json!({
+            "collection_id": "c_src",
+            "patch": { "sortOrder": "first" }
+        }),
+    )
+    .await;
+    match &res {
+        Err(AppError::Validation(msg)) => assert!(
+            msg.contains("sortOrder"),
+            "错误文案要点出字段名，实际是：{msg}"
+        ),
+        other => panic!("类型不对的补丁必须被拒，而不是写空：{other:?}"),
+    }
+
+    let after = stored_node(&st, "c_src");
+    assert_eq!(after.sort_order, 0, "被拒的更新不得留下半份改动");
+}

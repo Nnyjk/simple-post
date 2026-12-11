@@ -42,14 +42,15 @@ pub(crate) fn resolve_env(
         };
         // `project_id` 为空表示这次请求没有项目归属（如临时的 `api_run_request`），
         // 那时无从判断，故照旧返回那个环境。
-        let belongs_to_another_project = env
-            .as_ref()
-            .is_some_and(|e| !project_id.is_empty() && e.project_id != project_id);
-        return Ok(if belongs_to_another_project {
-            None
-        } else {
-            env
-        });
+        if let Some(env) = env.as_ref() {
+            if !project_id.is_empty() && env.project_id != project_id {
+                return Err(AppError::Validation(format!(
+                    "environment `{}` belongs to project `{}`, not `{}`",
+                    env.id, env.project_id, project_id
+                )));
+            }
+        }
+        return Ok(env);
     }
     if project_id.is_empty() {
         return Ok(None);

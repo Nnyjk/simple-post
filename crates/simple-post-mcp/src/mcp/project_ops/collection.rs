@@ -266,40 +266,81 @@ pub(super) async fn tool_collection_create(
     Ok(CallToolResult::json(out))
 }
 
+/// 把 `collection_update` 的补丁读成 [`ResourceNodePatch`]。
+///
+/// 字段出现但类型不对必须报错：静默当成「清空」会让调用方以为改成功了，而库里那一列
+/// 变成了空值。缺场的字段保持不动（`None`）。
+fn parse_patch(patch: Option<&Value>) -> Result<ResourceNodePatch, AppError> {
+    let mut out = ResourceNodePatch::default();
+    let Some(patch) = patch else { return Ok(out) };
+    if patch.is_null() {
+        return Ok(out);
+    }
+    let Some(map) = patch.as_object() else {
+        return Err(AppError::Validation(
+            "collection_update: `patch` must be an object".into(),
+        ));
+    };
+    fn wrong(field: &str, expected: &str) -> AppError {
+        AppError::Validation(format!(
+            "collection_update: `patch.{field}` must be {expected}"
+        ))
+    }
+    if let Some(v) = map.get("name") {
+        out.name = Some(
+            v.as_str()
+                .ok_or_else(|| wrong("name", "a string"))?
+                .to_string(),
+        );
+    }
+    if let Some(v) = map.get("description") {
+        out.description = Some(match v {
+            Value::Null => None,
+            Value::String(s) => Some(s.clone()),
+            _ => return Err(wrong("description", "a string or null")),
+        });
+    }
+    // 线上名字是 `parentCollectionId`；`ResourceNodePatch` 的字段叫 `parentId`。
+    // 两种写法都收，省得调用方按域类型的字段名写就被当成没给。
+    if let Some(v) = map
+        .get("parentCollectionId")
+        .or_else(|| map.get("parentId"))
+    {
+        out.parent_id = Some(match v {
+            Value::Null => None,
+            Value::String(s) => Some(s.clone()),
+            _ => return Err(wrong("parentCollectionId", "a string or null")),
+        });
+    }
+    if let Some(v) = map.get("sortOrder") {
+        out.sort_order = Some(v.as_i64().ok_or_else(|| wrong("sortOrder", "an integer"))?);
+    }
+    Ok(out)
+}
+
 pub(super) async fn tool_collection_update(
     state: &AppState,
     args: Value,
 ) -> Result<CallToolResult, AppError> {
     let a: CollectionUpdateArgs = serde_json::from_value(args)
         .map_err(|e| AppError::Validation(format!("collection_update args: {e}")))?;
-    crate::mcp::check_permission(
-        &state.pool,
-        &owning_project(&state.pool, &a.collection_id)?,
-        "collection_update",
-    )
-    .await?;
-    let patch = ResourceNodePatch {
-        parent_id: a
-            .patch
-            .as_ref()
-            .and_then(|p| p.get("parentCollectionId"))
-            .map(|v| v.as_str().map(String::from)),
-        name: a
-            .patch
-            .as_ref()
-            .and_then(|p| p.get("name"))
-            .and_then(Value::as_str)
-            .map(String::from),
-        description: a
-            .patch
-            .as_ref()
-            .and_then(|p| p.get("description"))
-            .map(|v| v.as_str().map(String::from)),
-        sort_order: None,
-        ..Default::default()
-    };
-    let c = simple_post_core::db::with_tx(&state.pool, |c2| {
-        simple_post_core::db::nodes::update(c2, &a.collection_id, patch.clone())
+    let patch = parse_patch(a.patch.as_ref())?;
+    // 归属与权限都在写事务里读、判：`nodes::update` 在同一个事务里读目标父的归属，
+    // 分成两次连接时，另一个写者可以在这中间把父级移走，于是放行的是旧项目而写进的是
+    // 新项目。
+    let required = simple_post_core::permissions::required_permission("collection_update");
+    let c = simple_post_core::db::with_tx(&state.pool, |c| {
+        let source = simple_post_core::db::nodes::root_id_of(c, &a.collection_id)?;
+        simple_post_core::permissions::require(c, &source, required)?;
+        // 新父决定改完之后的归属项目：跨项目时那个项目也得放行，否则一次更新就把整棵
+        // 子树挂进了无权写入的项目。
+        if let Some(Some(parent)) = patch.parent_id.as_ref() {
+            let target = simple_post_core::db::nodes::root_id_of(c, parent)?;
+            if target != source {
+                simple_post_core::permissions::require(c, &target, required)?;
+            }
+        }
+        simple_post_core::db::nodes::update(c, &a.collection_id, patch.clone())
     })?;
     Ok(CallToolResult::json(c))
 }

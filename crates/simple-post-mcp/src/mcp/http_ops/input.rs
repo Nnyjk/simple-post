@@ -39,16 +39,19 @@ pub(crate) fn flatten_string_map(
     }
     if let Value::Array(arr) = v {
         for item in arr {
-            if let Value::Array(pair) = item {
-                if pair.len() >= 2 {
+            match item {
+                Value::Array(pair) if pair.len() == 2 => {
                     // 键与值都走标量转换：`Value::String("X").to_string()` 会带上引号，
                     // header 名就成了 `"X"` —— 服务端看到的是一个不存在的头。
                     out.push((scalar_to_string(&pair[0]), scalar_to_string(&pair[1])));
                 }
-            } else {
-                return Err(AppError::Validation(format!(
-                    "{label}: array items must be [key, value] pairs"
-                )));
+                // 长度不是 2 的数组不能静默跳过：`["X"]` 丢掉的是一个调用方以为发出去
+                // 了的头或参数。
+                other => {
+                    return Err(AppError::Validation(format!(
+                        "{label}: expected a [key, value] pair, got {other}"
+                    )))
+                }
             }
         }
         return Ok(out);

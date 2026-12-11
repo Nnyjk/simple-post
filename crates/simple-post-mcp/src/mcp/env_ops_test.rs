@@ -63,7 +63,24 @@ fn seed(st: &AppState) {
                 created_at: 0,
             },
         )?;
-        permissions::set(c, "p_env", Permission::Full)
+        permissions::set(c, "p_env", Permission::Full)?;
+        // `env_set_baseurl` 写（环境 × 模块）那一格之前要核对模块归属，故这个模块
+        // 必须在树里，且属于这个项目。
+        simple_post_core::db::nodes::create(
+            c,
+            &simple_post_core::domain::ResourceNode {
+                id: "m_env".into(),
+                root_id: "p_env".into(),
+                parent_id: None,
+                kind: simple_post_core::domain::ResourceNodeType::Module,
+                name: "m".into(),
+                description: None,
+                sort_order: 0,
+                created_at: 0,
+                updated_at: 0,
+            },
+            None,
+        )
     })
     .unwrap();
 }
@@ -191,5 +208,63 @@ async fn env_set_baseurl_rejects_duplicate_starts() {
     assert!(
         stored.module_base_urls["m_env"].rewrites.is_empty(),
         "被拒绝的写入不得留下半份规则"
+    );
+}
+
+/// （环境 × 模块）那一格以模块 id 为键：别的项目的模块 id 不能写进来，否则用户的
+/// 环境里会凭空多出一格不属于它的地址。
+#[tokio::test]
+async fn env_set_baseurl_rejects_a_module_from_another_project() {
+    let st = state();
+    seed(&st);
+    simple_post_core::db::with_tx(&st.pool, |c| {
+        projects::create(
+            c,
+            &Project {
+                id: "p_other".into(),
+                name: "Other".into(),
+                description: None,
+                color: String::new(),
+                created_at: 0,
+                updated_at: 0,
+            },
+        )?;
+        simple_post_core::db::nodes::create(
+            c,
+            &simple_post_core::domain::ResourceNode {
+                id: "m_other".into(),
+                root_id: "p_other".into(),
+                parent_id: None,
+                kind: simple_post_core::domain::ResourceNodeType::Module,
+                name: "m".into(),
+                description: None,
+                sort_order: 0,
+                created_at: 0,
+                updated_at: 0,
+            },
+            None,
+        )
+    })
+    .expect("种另一个项目与它的模块");
+
+    let res = tool_env_set_baseurl(
+        &st,
+        json!({
+            "env_id": "env_patch",
+            "module_id": "m_other",
+            "url": "http://elsewhere.test",
+        }),
+    )
+    .await;
+    assert!(
+        matches!(res, Err(AppError::PermissionDenied(_))),
+        "别的项目的模块必须被拒，得到 {res:?}"
+    );
+
+    let stored =
+        simple_post_core::db::with_conn(&st.pool, |c| environments::get(c, "env_patch")).unwrap();
+    assert!(
+        !stored.module_base_urls.contains_key("m_other"),
+        "被拒绝的写入不得留下那一格"
     );
 }
