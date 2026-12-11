@@ -67,8 +67,11 @@ describe('crud-slice: 环境值的 null 删除契约', () => {
 
     await harness.slice.setEnvironmentVar('env-1', 'token', null);
 
-    assert.deepEqual(harness.bag.environments[0].variables, original.variables);
-    assert.strictEqual(harness.bag.environments[0], original);
+    assert.deepEqual(
+      harness.bag.environments[0].variables,
+      original.variables,
+      '失败的删除只还原这一个 key，环境对象本身不必原样退回',
+    );
   });
 
   it('模块地址的两个字段各自独立：null 保持原值，空规则列表清空该字段', async () => {
@@ -289,7 +292,92 @@ describe('crud-slice: 环境值的 null 删除契约', () => {
     await harness.slice.setEnvironmentVarDisabled('env-1', 'token', false);
 
     assert.deepEqual(harness.bag.environments[0].disabledVariables, ['token']);
-    assert.strictEqual(harness.bag.environments[0], original);
+  });
+});
+
+describe('crud-slice: 变量写的回滚只碰自己那个 key', () => {
+  it('慢写失败时，同一环境里已经写成功的另一个 key 不被回滚', async () => {
+    const original = makeEnvironment({ variables: { slow: 'old', fast: 'old' } });
+    const harness = makeCrudHarness({}, [original]);
+    let releaseSlow!: () => void;
+    const slowPending = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    installIpcMock(async (_cmd, args) => {
+      const { key } = args as { key: string };
+      if (key === 'slow') {
+        await slowPending;
+        throw new Error('slow write failed');
+      }
+      return null;
+    });
+
+    const slow = harness.slice.setEnvironmentVar('env-1', 'slow', 'new');
+    await harness.slice.setEnvironmentVar('env-1', 'fast', 'done');
+    releaseSlow();
+    await slow;
+
+    assert.deepEqual(
+      harness.bag.environments[0].variables,
+      { slow: 'old', fast: 'done' },
+      '失败的回滚只能还原自己那个 key，不能把后来写成功的 fast 一起抹掉',
+    );
+  });
+
+  it('同一个 key 的失败落在更晚的写之后时，不回滚后来写进去的值', async () => {
+    const original = makeEnvironment({ variables: { token: 'old' } });
+    const harness = makeCrudHarness({}, [original]);
+    let releaseSlow!: () => void;
+    const slowPending = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    installIpcMock(async (_cmd, args) => {
+      const { value } = args as { value: string };
+      if (value === 'slow') {
+        await slowPending;
+        throw new Error('slow write failed');
+      }
+      return null;
+    });
+
+    const slow = harness.slice.setEnvironmentVar('env-1', 'token', 'slow');
+    await harness.slice.setEnvironmentVar('env-1', 'token', 'fast');
+    releaseSlow();
+    await slow;
+
+    assert.deepEqual(
+      harness.bag.environments[0].variables,
+      { token: 'fast' },
+      '这个 key 已经有更晚的一次写成功，旧的失败不再回滚',
+    );
+  });
+
+  it('停用慢写失败时，另一个变量刚写成功的开关也保留', async () => {
+    const original = makeEnvironment({ variables: { slow: 'a', fast: 'b' } });
+    const harness = makeCrudHarness({}, [original]);
+    let releaseSlow!: () => void;
+    const slowPending = new Promise<void>((resolve) => {
+      releaseSlow = resolve;
+    });
+    installIpcMock(async (_cmd, args) => {
+      const { key } = args as { key: string };
+      if (key === 'slow') {
+        await slowPending;
+        throw new Error('disable failed');
+      }
+      return null;
+    });
+
+    const slow = harness.slice.setEnvironmentVarDisabled('env-1', 'slow', true);
+    await harness.slice.setEnvironmentVarDisabled('env-1', 'fast', true);
+    releaseSlow();
+    await slow;
+
+    assert.deepEqual(
+      harness.bag.environments[0].disabledVariables,
+      ['fast'],
+      '失败的停用只把自己那个开关还原，别的开关留着',
+    );
   });
 });
 

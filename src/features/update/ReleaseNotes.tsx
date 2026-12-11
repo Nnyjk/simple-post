@@ -3,20 +3,21 @@
  * 故发布说明里的标题、列表、代码块与接口文档读起来是同一种排版。
  *
  * 文本来源是仓库所有者写在 release 上的说明，经 `latest.json` / GitHub 接口到达前端。
- * `marked` 不转义 markdown 里的原样 HTML，故这个组件只接这份说明，不接任何用户输入。
+ * 渲染走 `renderMarkdownDoc`（与 Docs 字段同一套渲染器）：原始 HTML 一律转义、图片只留
+ * alt 文本——说明里写了 `<script>` 只说明那几个字符出现在文本里，不该变成标签。
  *
  * 说明里的链接同样走所选镜像：markdown 渲染出的 `<a>` 不在 React 的控制里，故在渲染后
  * 逐个改写 `href`。原文另存在 `WeakMap` 里，换镜像时从原文重算 —— 直接从已改写的
  * `href` 再改一次，前缀镜像会层层套起来。
  */
 import { useEffect, useMemo, useRef } from 'react';
-import { marked } from 'marked';
+import { renderMarkdownDoc } from '@/lib/doc/markdown';
 import { mirrorGithubUrl, type GithubMirrorId } from '@/lib/github-mirror';
 
 const originalHrefs = new WeakMap<Element, string>();
 
 export function ReleaseNotes({ notes, mirror }: { notes: string; mirror?: GithubMirrorId }) {
-  const html = useMemo(() => marked.parse(notes, { async: false }) as string, [notes]);
+  const html = useMemo(() => renderMarkdownDoc(notes), [notes]);
   const ref = useRef<HTMLElement>(null);
 
   useEffect(() => {
@@ -36,7 +37,7 @@ export function ReleaseNotes({ notes, mirror }: { notes: string; mirror?: Github
     <article
       ref={ref}
       className="markdown-prose text-xs leading-relaxed"
-      // `marked.parse` 对上述来源的输出。
+      // `renderMarkdownDoc` 转义过原始 HTML 之后的输出。
       dangerouslySetInnerHTML={{ __html: html }}
     />
   );

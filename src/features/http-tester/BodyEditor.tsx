@@ -94,15 +94,12 @@ export function BodyEditor({
   // 内容改动后重新决定视图：解析不出来时只有 Raw 能改，视图落回 Raw。
   //
   // 判据只在 JSON 模式跑：`content` 在别的模式里不是这段视图的输入（multipart 的 content 是
-  // 几十 MB 的分片表，解析树只是又一次全量扫描）。
+  // 几十 MB 的分片表，解析树只是又一次全量扫描）。用户手选过视图之后连解析都不做：Raw 里
+  // 每敲一个字都白解一遍整份载荷，而结果根本用不上。
   useEffect(() => {
     if (value.mode !== 'json') return;
-    if (!parseJsonTree(value.content).ok) {
-      setBodyView('raw');
-      return;
-    }
     if (userPickedBodyView.current) return;
-    setBodyView('tree');
+    setBodyView(parseJsonTree(value.content).ok ? 'tree' : 'raw');
   }, [value.content, value.mode]);
 
   // 载荷工具条（复制 / 换行 / 格式化）与「树 / Raw」开关住在左栏的表头里，故它们的状态

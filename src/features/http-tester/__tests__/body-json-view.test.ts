@@ -88,6 +88,18 @@ describe('请求体 json 载荷区：树 / Raw 两档', () => {
     );
   });
 
+  it('用户选过视图之后连 JSON 解析都不做', () => {
+    // 守卫要排在解析之前：只看解析结果再判断的话，Raw 里每敲一个字仍会白解一遍整份载荷，
+    // 而那份结果根本用不上（视图已经由用户钉住）。
+    const modeGuard = CODE.indexOf("if (value.mode !== 'json') return;");
+    assert.notEqual(modeGuard, -1, '没能定位到 JSON 模式的判据');
+    const pickedGuard = CODE.indexOf('if (userPickedBodyView.current) return;', modeGuard);
+    const parse = CODE.indexOf('parseJsonTree(value.content)', modeGuard);
+    assert.notEqual(pickedGuard, -1, '没能定位到用户选过视图的守卫');
+    assert.notEqual(parse, -1, '没能定位到自动切换视图的那次解析');
+    assert.ok(pickedGuard < parse, '守卫必须在解析之前，未手选时才解析');
+  });
+
   it('格式化只出现在 Raw 档，且由工具条承接', () => {
     // 档位条件与工具条现在都在 BodyEditor 的表头里（两档共用一排按钮），故这里找的是
     // 那个条件本身，而不是它所在组件的名字。

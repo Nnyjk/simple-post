@@ -34,6 +34,16 @@ const latestCellWrite = new Map<string, number>();
 /** 每一次写取一个号。 */
 let cellWriteSeq = 0;
 
+/**
+ * 变量写请求的序号，键是 `值/禁用` 前缀 + 环境 id + 变量键。
+ *
+ * 回滚**只还原这一个 key**：变量写之间不排队，整包换回 `prev` 会把这次失败之后已经写成功
+ * 的别的 key 一起抹掉（慢的 A 失败时，快的 B 早已写完）。
+ */
+const latestVarWrite = new Map<string, number>();
+/** 每一次变量写取一个号。 */
+let varWriteSeq = 0;
+
 /** CRUD 切片拥有的 environment 动作。 */
 export interface EnvironmentCrudActions {
   setEnvironmentVar: (envId: string, key: string, value: string | null) => Promise<void>;
@@ -81,6 +91,9 @@ export const createEnvironmentCrud: StateCreator<AppState, [], [], EnvironmentCr
   setEnvironmentVar: async (envId, key, value) => {
     const prev = get().environments.find((e) => e.id === envId);
     if (!prev) return;
+    const writeKey = ['v', envId, key].join('\u0000');
+    const ticket = ++varWriteSeq;
+    latestVarWrite.set(writeKey, ticket);
     const variables = { ...prev.variables };
     if (value === null) delete variables[key];
     else variables[key] = value;
@@ -94,16 +107,30 @@ export const createEnvironmentCrud: StateCreator<AppState, [], [], EnvironmentCr
     await invokeWithRollback(
       'environments_set_var',
       () => invokeCmd<Environment>(COMMANDS.environmentsSetVar, { envId, key, value }),
-      () =>
+      () => {
+        // 只有这个 key 最新的一次写失败时才回滚。更晚的写已经写过它（或别的 key），整包
+        // 恢复会把那些成功的写入一起抹掉。
+        if (latestVarWrite.get(writeKey) !== ticket) return;
         set((s) => ({
-          environments: s.environments.map((env) => (env.id === envId ? prev : env)),
-        })),
+          environments: s.environments.map((env) => {
+            if (env.id !== envId) return env;
+            const restored = { ...env.variables };
+            if (Object.hasOwn(prev.variables, key)) restored[key] = prev.variables[key];
+            else delete restored[key];
+            return { ...env, variables: restored };
+          }),
+        }));
+      },
     );
   },
   setEnvironmentVarDisabled: async (envId, key, disabled) => {
     const prev = get().environments.find((e) => e.id === envId);
     if (!prev) return;
+    const writeKey = ['d', envId, key].join('\u0000');
+    const ticket = ++varWriteSeq;
+    latestVarWrite.set(writeKey, ticket);
     const disabledVariables = prev.disabledVariables ?? [];
+    const wasDisabled = disabledVariables.includes(key);
     const optimistic: Environment = {
       ...prev,
       disabledVariables: disabled
@@ -116,10 +143,22 @@ export const createEnvironmentCrud: StateCreator<AppState, [], [], EnvironmentCr
     await invokeWithRollback(
       'environments_set_var_disabled',
       () => invokeCmd<Environment>(COMMANDS.environmentsSetVarDisabled, { envId, key, disabled }),
-      () =>
+      () => {
+        // 与值写入同一条纪律：只还原这个 key 的开关，别的变量刚改完的开关留着。
+        if (latestVarWrite.get(writeKey) !== ticket) return;
         set((s) => ({
-          environments: s.environments.map((env) => (env.id === envId ? prev : env)),
-        })),
+          environments: s.environments.map((env) => {
+            if (env.id !== envId) return env;
+            const current = env.disabledVariables ?? [];
+            const restored = wasDisabled
+              ? current.includes(key)
+                ? current
+                : [...current, key].sort()
+              : current.filter((k) => k !== key);
+            return { ...env, disabledVariables: restored };
+          }),
+        }));
+      },
     );
   },
   renameEnvironmentVar: async (envId, fromKey, toKey) => {

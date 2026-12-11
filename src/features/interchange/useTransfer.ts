@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 
 import { COMMANDS, invokeCmd } from '@/lib/tauri-commands';
 import { useAppStore } from '@/stores/app-store';
@@ -104,6 +104,12 @@ export function useTransfer(options: UseTransferOptions = {}) {
   const [applyBaseUrl, setApplyBaseUrl] = useState(true);
   // 换环境的请求号。每次换环境领一个，回来时号对不上就丢弃。
   const [envRequest] = useState(createLatestRequest);
+  // 会话版本号：`reset()` 每次作废在途请求时递增。异步结果回来时号对不上、或当前会话已经
+  // 换成另一个（甚至关掉了），那趟结果属于旧会话，丢弃——关掉的弹窗不该被迟到的 IPC 复活。
+  const [sessionRequest] = useState(createLatestRequest);
+  // `session` 的最新值。异步回调闭包里的 `session` 是发起那一刻的，靠这个 ref 比对当前值。
+  const sessionRef = useRef<TransferSession | null>(null);
+  sessionRef.current = session;
 
   const groups: TransferNode[] = useMemo(
     () => (preview ? (preview.groups as TransferNode[]) : []),
@@ -130,11 +136,25 @@ export function useTransfer(options: UseTransferOptions = {}) {
     setApplyBaseUrl(true);
     // `reset` 作废在途的换环境请求：弹窗关掉后它回来，不该再往这个会话里写预览。
     envRequest.invalidate();
-  }, [envRequest]);
+    // 连同会话一起作废：关闭、重新打开之后回来的预览/提交结果属于旧会话。
+    sessionRequest.invalidate();
+  }, [envRequest, sessionRequest]);
+
+  /**
+   * 这一趟异步结果还属于当前会话吗。号对不上（中途 reset / 又开了一次）或会话已经不是
+   * 发起时那一个，都算过期。
+   */
+  const isCurrentSession = useCallback(
+    (ticket: number, opened: TransferSession | null) =>
+      sessionRequest.isCurrent(ticket) && sessionRef.current === opened,
+    [sessionRequest],
+  );
 
   const openImport = useCallback(
     (s: Omit<TransferSession, 'mode'>) => {
-      setSession({ ...s, mode: 'import' });
+      const next: TransferSession = { ...s, mode: 'import' };
+      sessionRef.current = next;
+      setSession(next);
       reset();
     },
     [reset],
@@ -142,9 +162,13 @@ export function useTransfer(options: UseTransferOptions = {}) {
 
   const openExport = useCallback(
     async (s: Omit<TransferSession, 'mode'>) => {
-      setSession({ ...s, mode: 'export' });
+      const next: TransferSession = { ...s, mode: 'export' };
+      sessionRef.current = next;
+      setSession(next);
       reset();
       setPhase('working');
+      // `reset` 刚作废过旧号，这一趟自己的号才是当前。
+      const ticket = sessionRequest.next();
       try {
         // 此刻**还没选环境**，故这次请求不送 `environmentId`：服务端按默认环境解析，返回值
         // 里的 `environmentId` 正是下拉里该显示的那一个。
@@ -152,19 +176,22 @@ export function useTransfer(options: UseTransferOptions = {}) {
           projectId: s.projectId,
           moduleId: s.moduleId,
         });
+        if (!isCurrentSession(ticket, next)) return;
         setPreview(p);
         setSelected(new Set(allKeys(p.groups)));
         setEnvironmentId(p.environmentId ?? '');
         setPhase('preview');
       } catch (e) {
+        if (!isCurrentSession(ticket, next)) return;
         setError(errorText(e));
         setPhase('source');
       }
     },
-    [reset],
+    [reset, sessionRequest, isCurrentSession],
   );
 
   const close = useCallback(() => {
+    sessionRef.current = null;
     setSession(null);
     reset();
   }, [reset]);
@@ -205,6 +232,8 @@ export function useTransfer(options: UseTransferOptions = {}) {
   const runPreview = useCallback(
     async (args: { content?: string; url?: string }) => {
       if (!session) return;
+      const opened = session;
+      const ticket = sessionRequest.next();
       setPhase('working');
       setError(null);
       try {
@@ -214,17 +243,19 @@ export function useTransfer(options: UseTransferOptions = {}) {
           ...(args.content ? { content: args.content } : {}),
           ...(args.url ? { url: args.url } : {}),
         });
+        if (!isCurrentSession(ticket, opened)) return;
         setPreview(p);
         setSelected(new Set(allKeys(p.groups)));
         // URL 模式：提交时要送回的就是这次拉到的原文，不是再拉一次。
         setSourceText(p.resolvedContent ?? args.content ?? '');
         setPhase('preview');
       } catch (e) {
+        if (!isCurrentSession(ticket, opened)) return;
         setError(errorText(e));
         setPhase('source');
       }
     },
-    [session],
+    [session, sessionRequest, isCurrentSession],
   );
 
   const previewFromContent = useCallback(
@@ -236,6 +267,8 @@ export function useTransfer(options: UseTransferOptions = {}) {
 
   const commit = useCallback(async () => {
     if (!session) return;
+    const opened = session;
+    const ticket = sessionRequest.next();
     setPhase('working');
     setError(null);
     try {
@@ -246,16 +279,19 @@ export function useTransfer(options: UseTransferOptions = {}) {
         selected: [...selected],
         applyBaseUrl,
       });
+      if (!isCurrentSession(ticket, opened)) return;
       setResult(r);
       setPhase('done');
       // 导入在服务端落地址，而项目行只在 bootstrap 第一层加载过一次——不刷新就看不见它。
       await useAppStore.getState().refreshProjects();
+      if (!isCurrentSession(ticket, opened)) return;
       await options.onImported?.(session.moduleId, r.createdCollectionIds);
     } catch (e) {
+      if (!isCurrentSession(ticket, opened)) return;
       setError(errorText(e));
       setPhase('preview');
     }
-  }, [session, sourceText, selected, applyBaseUrl, options]);
+  }, [session, sessionRequest, isCurrentSession, sourceText, selected, applyBaseUrl, options]);
 
   /** 产出文档并交给用户。`copy` 为真时只复制，不弹保存对话框。 */
   const save = useCallback(
