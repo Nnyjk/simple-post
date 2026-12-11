@@ -123,6 +123,17 @@ fn auto_content_type<'a>(
     }
 }
 
+/// 按第一个 `#` 把 URL 切成 `(fragment 之前的部分, '#...')`。
+///
+/// 查询串必须插在 fragment 之前：`#` 之后是 fragment，浏览器与 HTTP 客户端都不会把它发给
+/// 服务端，拼在那里的参数等于没有。
+fn split_fragment(url: &str) -> (&str, &str) {
+    match url.find('#') {
+        Some(i) => (&url[..i], &url[i..]),
+        None => (url, ""),
+    }
+}
+
 pub(super) fn append_apikey_query(url: String, auth: &AuthConfig) -> String {
     if let AuthConfig {
         kind: AuthType::Apikey,
@@ -131,9 +142,10 @@ pub(super) fn append_apikey_query(url: String, auth: &AuthConfig) -> String {
     } = auth
     {
         if a.in_location == ApiKeyLocation::Query && !a.key.is_empty() {
-            let glue = if url.contains('?') { '&' } else { '?' };
+            let (head, fragment) = split_fragment(&url);
+            let glue = if head.contains('?') { '&' } else { '?' };
             return format!(
-                "{url}{glue}{}={}",
+                "{head}{glue}{}={}{fragment}",
                 percent_encode(&a.key),
                 percent_encode(&a.value)
             );
@@ -142,20 +154,32 @@ pub(super) fn append_apikey_query(url: String, auth: &AuthConfig) -> String {
     url
 }
 
-pub(super) fn append_query_string(mut url: String, params: &[(String, String)]) -> String {
-    let mut first = !url.contains('?');
+pub(super) fn append_query_string(url: String, params: &[(String, String)]) -> String {
+    // 拆成「fragment 之前」与 fragment 两段：参数只能插在前一段的末尾。`split_off` 让
+    // 前缀留在原 String 里，仍是就地追加，不必整串重新拷贝。
+    let (mut out, fragment) = match url.find('#') {
+        Some(i) => {
+            let mut head = url;
+            let fragment = head.split_off(i);
+            (head, fragment)
+        }
+        None => (url, String::new()),
+    };
+    let mut first = !out.contains('?');
     for (k, v) in params {
         if k.is_empty() || v.is_empty() {
             continue;
         }
         let glue = if first { '?' } else { '&' };
-        url.push(glue);
-        url.push_str(&percent_encode(k));
-        url.push('=');
-        url.push_str(&percent_encode(v));
+        out.push(glue);
+        out.push_str(&percent_encode(k));
+        out.push('=');
+        out.push_str(&percent_encode(v));
         first = false;
     }
-    url
+    // 没有可加的参数时把 fragment 原样接回，URL 一个字都不变。
+    out.push_str(&fragment);
+    out
 }
 
 /// 为 HTTP Basic 鉴权把 `user:pass` 做 base64。先过 UTF-8 字节，所以含非 ASCII 的

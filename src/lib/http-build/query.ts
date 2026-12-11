@@ -4,6 +4,21 @@ import { percentEncode } from '../percent-encode';
 import type { MissingTracker } from './pool';
 
 /**
+ * 把已编码的 `k=v` 片段插在 **fragment 之前**：`https://h/p#top` + `q=x` 得到
+ * `https://h/p?q=x#top`。
+ *
+ * 直接判「URL 里有 `?` 就拼 `&`」会把参数追加到 `#` 之后——那一段是 fragment，浏览器与
+ * HTTP 客户端都不会发给服务端，请求里等于没有这些参数。
+ */
+export function insertQueryParts(url: string, parts: readonly string[]): string {
+  if (parts.length === 0) return url;
+  const hash = url.indexOf('#');
+  const head = hash < 0 ? url : url.slice(0, hash);
+  const fragment = hash < 0 ? '' : url.slice(hash);
+  return `${head}${head.includes('?') ? '&' : '?'}${parts.join('&')}${fragment}`;
+}
+
+/**
  * 把启用的非空参数拼成 `?k=v&...` 查询串。
  *
  * 参数值与其他字段一样是模板：`{{userId}}` 在编码前对当前环境解析。与 Rust 的 `resolve_endpoint`
@@ -31,6 +46,5 @@ export function appendQueryString(
     // 空格编码成 `%20`（与 JS 的 `encodeURIComponent` 同字符集，不是 form 编码的 `+`）
     parts.push(`${percentEncode(p.key)}=${percentEncode(value.value)}`);
   }
-  if (parts.length === 0) return url;
-  return `${url}${url.includes('?') ? '&' : '?'}${parts.join('&')}`;
+  return insertQueryParts(url, parts);
 }

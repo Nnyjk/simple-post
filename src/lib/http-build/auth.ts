@@ -2,6 +2,7 @@ import type { AuthConfig, OAuth2Auth } from '@/types/domain';
 import { bytesToBase64, utf8Bytes } from '@/lib/base64';
 import { listVars, resolveVarsWithMissing } from '../url';
 import { percentEncode } from '../percent-encode';
+import { insertQueryParts } from './query';
 import type { MissingTracker } from './pool';
 
 /**
@@ -103,5 +104,5 @@ export function appendApikeyToQuery(url: string, auth: AuthConfig): string {
   }
   const { key, value } = auth.apikey;
   if (!key) return url;
-  return `${url}${url.includes('?') ? '&' : '?'}${percentEncode(key)}=${percentEncode(value)}`;
+  return insertQueryParts(url, [`${percentEncode(key)}=${percentEncode(value)}`]);
 }

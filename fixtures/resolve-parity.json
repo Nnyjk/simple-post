@@ -706,6 +706,45 @@
         "missingVars": [],
         "missingPathParams": []
       }
+    },
+    {
+      "name": "查询参数与 apikey 都插在 # 之前，fragment 留在末尾",
+      "env": {
+        "k": "k-1"
+      },
+      "input": {
+        "method": "GET",
+        "urlPath": "/docs#part-2",
+        "baseUrl": "https://h.test",
+        "params": [
+          {
+            "id": "p1",
+            "key": "q",
+            "value": "x",
+            "enabled": true
+          }
+        ],
+        "headers": [],
+        "body": {
+          "mode": "none",
+          "content": ""
+        },
+        "auth": {
+          "kind": "apikey",
+          "apikey": {
+            "key": "api_key",
+            "value": "{{k}}",
+            "inLocation": "query"
+          }
+        }
+      },
+      "expected": {
+        "url": "https://h.test/docs?q=x&api_key=k-1#part-2",
+        "headers": [["Accept", "application/json"]],
+        "body": null,
+        "missingVars": [],
+        "missingPathParams": []
+      }
     }
   ]
 }

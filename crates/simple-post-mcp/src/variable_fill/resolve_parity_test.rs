@@ -144,7 +144,7 @@ fn every_parity_case_resolves_the_same_way() {
     // 下面那几行 `assert_eq!` 一条都走不到，测试还是绿的。
     assert_eq!(
         fixture.cases.len(),
-        20,
+        21,
         "样本里的 case 条数变了。改样本就要改这个数字，并确认渲染进程那一侧的读取器一起改"
     );
 
