@@ -102,7 +102,7 @@ const BASE_CONFIG: McpHttpConfig = {
 describe('mcp-slice: MCP 监听配置', () => {
   it('refreshMcpHttpConfig 把读到的配置放进 store', async () => {
     installIpcMock(async (cmd) => {
-      if (cmd === 'mcp_http_config_get') return BASE_CONFIG;
+      if (cmd === 'mcp_http_config_get') return { config: BASE_CONFIG, bearer: 'tok' };
       throw new Error('unexpected cmd: ' + cmd);
     });
     const mcp = makeMcpHarness();
@@ -113,11 +113,12 @@ describe('mcp-slice: MCP 监听配置', () => {
     const ok = await mcp.refreshMcpHttpConfig();
     assert.equal(ok, true);
     assert.equal(mcp.mcpHttpConfig?.port, 54174);
+    assert.equal(mcp.mcpHttpBearer, 'tok', 'bearer 与配置同一次读回，片段才带得上它');
   });
 
   it('refreshMcpHttpConfig 失败时保留上一次的好内容', async () => {
     installIpcMock(async (cmd) => {
-      if (cmd === 'mcp_http_config_get') return BASE_CONFIG;
+      if (cmd === 'mcp_http_config_get') return { config: BASE_CONFIG, bearer: 'tok' };
       throw new Error('unexpected cmd: ' + cmd);
     });
     const mcp = makeMcpHarness();
@@ -136,6 +137,7 @@ describe('mcp-slice: MCP 监听配置', () => {
         return {
           config: { ...BASE_CONFIG, port: 54175 },
           requiresRestart: true,
+          bearer: 'tok',
         };
       }
       throw new Error('unexpected cmd: ' + cmd);
@@ -146,6 +148,7 @@ describe('mcp-slice: MCP 监听配置', () => {
     // MCP 的监听器就是守护进程，故只有一条重启判断：端口改了同样要重启它。
     assert.equal(result.requiresRestart, true, '端口的改动要重启守护进程');
     assert.equal(mcp.mcpHttpConfig?.port, 54175, 'store 里是服务端回显的那份');
+    assert.equal(mcp.mcpHttpBearer, 'tok', '保存响应里的 bearer 也要写进 store');
   });
 
   it('saveMcpHttpConfig 失败时返回 null，且不动 store 里的值', async () => {

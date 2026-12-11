@@ -32,6 +32,71 @@ pub struct McpHttpConfigDto {
     pub config: McpHttpConfig,
     /// 守护进程必须重启才生效。
     pub requires_restart: bool,
+    /// 守护进程 bearer 闸接受的令牌；`None` 表示它不鉴权。设置页的「接入配置」片段要把它
+    /// 写进 `Authorization` 头。
+    pub bearer: Option<String>,
+}
+
+/// `GET` 的响应：持久化配置加客户端要用的 bearer。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpHttpConfigView {
+    pub config: McpHttpConfig,
+    /// 守护进程 bearer 闸接受的令牌；`None` 表示它不鉴权。
+    pub bearer: Option<String>,
+}
+
+/// 非空口令；空白串按「没有」处理，与守护进程解析环境变量时一致。
+fn trimmed_password(password: Option<&str>) -> Option<String> {
+    password
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(str::to_string)
+}
+
+/// 守护进程实际使用的口令：Web 形态用 `--password`，否则只要 `allowRemote` 打开就用
+/// 持久化的远程令牌（首次调用时生成）。
+pub fn daemon_bearer(pool: &DbPool, password: Option<&str>) -> Result<Option<String>, AppError> {
+    if let Some(p) = trimmed_password(password) {
+        return Ok(Some(p));
+    }
+    let config = read_http_config(pool)?;
+    if config.allow_remote {
+        return Ok(Some(ensure_mcp_remote_token(pool)?));
+    }
+    Ok(None)
+}
+
+/// 读持久化配置，连同守护进程实际使用的 bearer。
+pub fn read_http_config_view(
+    pool: &DbPool,
+    password: Option<&str>,
+) -> Result<McpHttpConfigView, AppError> {
+    let config = read_http_config(pool)?;
+    let bearer = daemon_bearer(pool, password)?;
+    Ok(McpHttpConfigView { config, bearer })
+}
+
+/// 读那枚远程令牌，没有就生成一枚并持久化。
+///
+/// 远程访问必须有口令，而桌面形态没有用户输入的口令；这一枚由 SQLite 的 CSPRNG 生成，
+/// 故不需要新的随机数依赖。生成后不再轮换：换掉它会让已配置的客户端全部 401，而用户没有
+/// 「重新生成」的入口。
+pub fn ensure_mcp_remote_token(pool: &DbPool) -> Result<String, AppError> {
+    crate::db::with_tx(pool, |c| {
+        if let Some(token) = crate::db::preferences::get::<String>(
+            c,
+            crate::db::preferences::keys::MCP_REMOTE_TOKEN,
+        )? {
+            let token = token.trim().to_string();
+            if !token.is_empty() {
+                return Ok(token);
+            }
+        }
+        let token: String = c.query_row("SELECT lower(hex(randomblob(24)))", [], |r| r.get(0))?;
+        crate::db::preferences::set(c, crate::db::preferences::keys::MCP_REMOTE_TOKEN, &token)?;
+        Ok(token)
+    })
 }
 
 /// 读持久化配置。行缺失返回 [`McpHttpConfig::default`]；无法解析则报数据库偏好项错误（参见 `db::preferences::mcp_http_config`）。
@@ -39,10 +104,11 @@ pub fn read_http_config(pool: &DbPool) -> Result<McpHttpConfig, AppError> {
     crate::db::with_conn(pool, crate::db::preferences::mcp_http_config)
 }
 
-/// 校验、持久化，并报告是否需要重启。
+/// 校验、持久化，并报告是否需要重启与本进程给守护进程的口令。
 pub fn write_http_config(
     pool: &DbPool,
     config: McpHttpConfig,
+    password: Option<&str>,
 ) -> Result<McpHttpConfigDto, AppError> {
     config.validate()?;
     let previous = read_http_config(pool)?;
@@ -50,9 +116,11 @@ pub fn write_http_config(
     crate::db::with_tx(pool, |c| {
         crate::db::preferences::set_mcp_http_config(c, &config)
     })?;
+    let bearer = daemon_bearer(pool, password)?;
     Ok(McpHttpConfigDto {
         config,
         requires_restart,
+        bearer,
     })
 }
 
@@ -115,7 +183,9 @@ fn requires_restart(
 /// 端口文件里还能直接读懂。比较它即比较两份配置。
 pub fn config_fingerprint(config: &McpHttpConfig) -> String {
     let canonical = serde_json::json!({
-        "v": 1,
+        // v2：远程访问改为强制 bearer。v1 的 daemon 可能在没有口令的情况下监听 LAN，
+        // 版本进位让它在下一次启动时被重启，而不是被收养。
+        "v": 2,
         "host": config.host.trim(),
         "port": config.port,
         "path": config.normalized_path(),

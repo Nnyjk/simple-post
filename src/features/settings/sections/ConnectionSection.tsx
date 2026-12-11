@@ -114,6 +114,8 @@ export function ConnectionSection() {
   // 客户端片段里的地址由它决定：Web 形态下专用端口与挂载路径都出自这一行。
   // 它住在 store 里，「HTTP 服务配置」卡片保存后这里立刻跟着变。
   const mcpHttpConfig = useAppStore((s) => s.mcpHttpConfig);
+  // 远程模式下的 bearer：客户端片段必须带上它，否则每次调用都被守护进程 401。
+  const mcpHttpBearer = useAppStore((s) => s.mcpHttpBearer);
 
   // ----- Generated client configs -----
   //
@@ -125,6 +127,7 @@ export function ConnectionSection() {
         configPort: mcpHttpConfig?.port ?? 0,
         daemonPort: mcpStatus?.port ?? null,
         path: mcpHttpConfig?.path ?? '/mcp',
+        bearer: mcpHttpBearer,
       }
     : {
         shape: 'web',
@@ -132,6 +135,7 @@ export function ConnectionSection() {
         configPort: mcpHttpConfig?.port ?? 0,
         host: mcpHttpConfig?.host ?? '127.0.0.1',
         path: mcpHttpConfig?.path ?? '/mcp',
+        bearer: mcpHttpBearer,
       };
 
   const tools = mcpStatus?.registeredTools ?? [];

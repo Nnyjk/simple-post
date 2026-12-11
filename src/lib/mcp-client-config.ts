@@ -43,6 +43,8 @@ export type McpEndpointFacts =
       daemonPort: number | null;
       /** 监听配置里的挂载路径。 */
       path: string;
+      /** 守护进程的 bearer 令牌；`null`/缺省表示它不鉴权。 */
+      bearer?: string | null;
     }
   | {
       /** Web 端：服务端进程里的守护进程。 */
@@ -55,6 +57,8 @@ export type McpEndpointFacts =
       host: string;
       /** 监听配置里的挂载路径。 */
       path: string;
+      /** 守护进程的 bearer 令牌；`null`/缺省表示它不鉴权。 */
+      bearer?: string | null;
     };
 
 /**
@@ -162,6 +166,10 @@ export type ServerEntry = Record<string, unknown>;
  *
  * 缺少必需事实时返回 `null`，调用方渲染解释性占位，而不是发出一个里面带着字面量
  * `null` 的片段——能复制但坏掉的配置比一句诚实的「启动 MCP 后可用」更糟。
+ *
+ * `allowRemote` 打开时守护进程带 bearer 闸，令牌随 `facts.bearer` 进来；客户端片段必须
+ * 带上它，否则那份配置可用但每次调用都 401。字段名是 `headers`，Claude Code 的
+ * `claude mcp add --transport http --header` 写出的就是它。
  */
 export function buildServerEntry(
   preset: McpClientPreset,
@@ -169,7 +177,11 @@ export function buildServerEntry(
 ): ServerEntry | null {
   const url = mcpEndpointUrl(facts);
   if (!url) return null;
-  return { type: preset.httpType, url };
+  const entry: ServerEntry = { type: preset.httpType, url };
+  if (facts.bearer) {
+    entry.headers = { Authorization: `Bearer ${facts.bearer}` };
+  }
+  return entry;
 }
 
 /** 把 server 条目裹进客户端自己的顶层键里。 */

@@ -41,6 +41,15 @@ export interface McpHttpConfigSaveResult {
   config: McpHttpConfig;
   /** 守护进程必须重启才生效。 */
   requiresRestart: boolean;
+  /** 守护进程 bearer 闸接受的令牌；`null` 表示不鉴权。 */
+  bearer: string | null;
+}
+
+/** `GET /api/mcp/http-config` 的响应：配置加客户端要用的 bearer。 */
+export interface McpHttpConfigView {
+  config: McpHttpConfig;
+  /** 守护进程 bearer 闸接受的令牌；`null` 表示不鉴权。 */
+  bearer: string | null;
 }
 
 // 仅浏览器——持有绑定的 `visibilitychange` handler，好让 store 在
@@ -177,6 +186,11 @@ export interface McpSliceActions {
    */
   mcpHttpConfig: McpHttpConfig | null;
   /**
+   * 与 `mcpHttpConfig` 同一次读取回来的 bearer 令牌（`allowRemote` 关时为 `null`）。
+   * 「接入配置」卡片把它写进客户端片段的 `Authorization` 头。
+   */
+  mcpHttpBearer: string | null;
+  /**
    * 从后端重读 MCP 监听配置。成功返回 `true`；失败时保留上一次的好内容并返回 `false`，
    * 好让表单能说明「读不到」而不是渲染一张空白卡。
    */
@@ -235,6 +249,7 @@ export const createMcpSlice: StateCreator<AppState, [], [], McpSlice> = (set, ge
    * 已落盘的 MCP 监听配置。首次 `refreshMcpHttpConfig` 之前为 null。
    */
   mcpHttpConfig: null,
+  mcpHttpBearer: null,
   refreshDaemonLogs: async () => {
     try {
       const dto = await invokeCmd<McpLogTail>(COMMANDS.mcpDaemonLogTail);
@@ -428,8 +443,8 @@ export const createMcpSlice: StateCreator<AppState, [], [], McpSlice> = (set, ge
   },
   refreshMcpHttpConfig: async () => {
     try {
-      const config = await invokeCmd<McpHttpConfig>(COMMANDS.mcpHttpConfigGet);
-      set({ mcpHttpConfig: config });
+      const view = await invokeCmd<McpHttpConfigView>(COMMANDS.mcpHttpConfigGet);
+      set({ mcpHttpConfig: view.config, mcpHttpBearer: view.bearer ?? null });
       return true;
     } catch (e) {
       console.warn('[store] mcp_http_config_get failed', e);
@@ -443,7 +458,10 @@ export const createMcpSlice: StateCreator<AppState, [], [], McpSlice> = (set, ge
       });
       // 采信服务端的回显：它做过规范化（trim / 默认路径）。写进 store 的是这一份，
       // 故「接入配置」那张地址卡片与这张表单读到的永远是同一份配置。
-      set({ mcpHttpConfig: result.config ?? config });
+      set({
+        mcpHttpConfig: result.config ?? config,
+        mcpHttpBearer: result.bearer ?? null,
+      });
       return { ...result, config: result.config ?? config };
     } catch (e) {
       console.warn('[store] mcp_http_config_set failed', e);

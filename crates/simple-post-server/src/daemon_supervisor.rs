@@ -147,7 +147,9 @@ pub struct McpDaemonHandle {
     pool: Option<crate::db::DbPool>,
     /// Web 形态的口令。守护进程是 MCP 唯一的对外端点，故它必须和主服务器用同一道 bearer
     /// 闸：口令经**环境变量**传给子进程，不进命令行——命令行在 Linux 上对所有用户可读。
-    /// 桌面形态没有口令（`None`），守护进程只靠回环绑定与 Host/Origin 守卫。
+    /// 桌面形态传 `None`；`allowRemote` 打开时 spawn 会用持久化的远程令牌补上（见
+    /// [`crate::http_config::ensure_mcp_remote_token`]），故不存在「远程可达却没有闸」的
+    /// 守护进程。
     password: Option<String>,
     /// daemon 的日志环形缓冲。**刻意放在状态锁之外**：读日志不必抢那把锁，不会被「监管者正忙」
     /// 挡住；缓冲自己的互斥量只护住那几百行字符串，临界区是微秒级。
@@ -230,6 +232,29 @@ impl McpDaemonHandle {
         let http_config = self.http_config();
         let wanted_fingerprint = crate::http_config::config_fingerprint(&http_config);
 
+        // 远程访问必须有口令：Web 形态用 `--password`，桌面形态用持久化的远程令牌。
+        // 没有口令的 `allowRemote` 会让 LAN 上任何人直接调 MCP 工具（闸不存在），故这里
+        // 在 spawn 之前把它变成「有令牌」或「拒绝启动」。
+        let bearer: Option<String> = match self
+            .password
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+        {
+            Some(p) => Some(p.to_string()),
+            None if http_config.allow_remote => Some(match self.pool.as_ref() {
+                Some(pool) => crate::http_config::ensure_mcp_remote_token(pool)?,
+                None => {
+                    return Err(crate::error::AppError::Validation(
+                        "allowRemote requires a bearer token, but this handle has no \
+                         database to persist one"
+                            .into(),
+                    ))
+                }
+            }),
+            None => None,
+        };
+
         // ----- 复用路径 ------------------------------------------------
         if let Some(entry) = port_registry::read_entry() {
             if port_registry::is_pid_alive(entry.record.pid)
@@ -309,14 +334,14 @@ impl McpDaemonHandle {
                                  // 桌面壳是 GUI 子系统，不压住这一步 Windows 会给 daemon 开一扇控制台窗口。
         crate::win_spawn::hide_console_tokio(&mut cmd);
 
-        // Web 形态的口令随子进程走。守护进程是 MCP 唯一的对外端点，故它必须和主服务器
-        // 用同一道 bearer 闸；口令经**环境变量**传下去，不进命令行——命令行在 Linux 上
+        // 守护进程的 bearer 闸。口令经**环境变量**传下去，不进命令行——命令行在 Linux 上
         // 对所有用户可读。
         //
-        // 无口令时显式清掉继承值：本进程的环境里可能残留着别人的
-        // SIMPLE_POST_WEB_PASSWORD（例如宿主用同一个环境变量启过 serve-web），而桌面
-        // 形态的守护进程只靠回环绑定与 Host/Origin 守卫，不该被一道看不见的闸拦住。
-        match self.password.as_deref() {
+        // 有令牌就必须传：`serve-web` 的 `--password`，或 `allowRemote` 打开时生成的远程
+        // 令牌（见上面 `bearer` 的计算）。无令牌时显式清掉继承值：本进程的环境里可能残留
+        // 着别人的 `SIMPLE_POST_WEB_PASSWORD`（例如宿主用同一个环境变量启过 serve-web），
+        // 而默认（仅回环、`allowRemote` 关）的守护进程不该被一道看不见的闸拦住。
+        match bearer.as_deref() {
             Some(p) => {
                 cmd.env("SIMPLE_POST_WEB_PASSWORD", p);
             }

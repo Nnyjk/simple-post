@@ -6,6 +6,80 @@
 use super::*;
 use crate::domain::McpHttpConfig;
 
+/// 一次性目录里的真实连接池——令牌生成与持久化要碰数据库。
+fn temp_pool(tag: &str) -> DbPool {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static COUNTER: AtomicU32 = AtomicU32::new(0);
+    let id = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "simple-post-http-config-{tag}-{}-{id}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    crate::db::init(&dir).expect("db init")
+}
+
+#[test]
+fn remote_access_generates_and_reuses_a_bearer() {
+    // `allowRemote` 打开时守护进程必须有闸；桌面形态没有用户口令，故令牌在这里生成。
+    let pool = temp_pool("remote-token");
+    let cfg = McpHttpConfig {
+        allow_remote: true,
+        ..McpHttpConfig::default()
+    };
+    crate::db::with_tx(&pool, |c| {
+        crate::db::preferences::set_mcp_http_config(c, &cfg)
+    })
+    .expect("save config");
+
+    let token = read_http_config_view(&pool, None)
+        .expect("view")
+        .bearer
+        .expect("remote access must carry a bearer");
+    assert_eq!(token.len(), 48, "24 字节随机数的十六进制形态");
+    assert_eq!(
+        read_http_config_view(&pool, None).expect("view").bearer,
+        Some(token),
+        "同一份配置不能每次读出不同的令牌"
+    );
+}
+
+#[test]
+fn loopback_without_a_password_has_no_bearer() {
+    let pool = temp_pool("loopback-token");
+    assert_eq!(
+        read_http_config_view(&pool, None).expect("view").bearer,
+        None
+    );
+    assert_eq!(
+        read_http_config_view(&pool, Some("  "))
+            .expect("view")
+            .bearer,
+        None,
+        "空白口令按没有处理"
+    );
+}
+
+#[test]
+fn a_web_password_is_the_bearer_even_on_loopback() {
+    // `serve-web --password` 的口令就是守护进程的闸，客户端片段要用同一个值。
+    let pool = temp_pool("password-token");
+    assert_eq!(
+        read_http_config_view(&pool, Some(" s3cret "))
+            .expect("view")
+            .bearer
+            .as_deref(),
+        Some("s3cret")
+    );
+}
+
+#[test]
+fn the_fingerprint_bumps_with_the_remote_bearer_contract() {
+    // v1 的 daemon 可能在没有口令的情况下监听 LAN；版本进位保证升级后它被重启而不是被收养。
+    assert!(config_fingerprint(&McpHttpConfig::default()).contains("\"v\":2"));
+}
+
 #[test]
 fn the_same_configuration_always_produces_the_same_fingerprint() {
     let cfg = McpHttpConfig::default();

@@ -38,8 +38,8 @@ pub(crate) async fn mcp_log_tail(
 /// 仅 loopback 默认值而非 404，好让全新安装渲染出一个表单而不是一个错误。
 pub(crate) async fn mcp_http_config_get(
     State(s): State<Arc<WebState>>,
-) -> Result<Json<crate::domain::McpHttpConfig>, HttpErrorResponse> {
-    crate::http_config::read_http_config(&s.pool)
+) -> Result<Json<crate::http_config::McpHttpConfigView>, HttpErrorResponse> {
+    crate::http_config::read_http_config_view(&s.pool, s.password.as_deref())
         .map(Json)
         .map_err(map_app_error)
 }
@@ -76,7 +76,7 @@ pub(crate) async fn mcp_http_config_put(
     State(s): State<Arc<WebState>>,
     Json(body): Json<McpHttpConfigBody>,
 ) -> Result<Json<crate::http_config::McpHttpConfigDto>, HttpErrorResponse> {
-    crate::http_config::write_http_config(&s.pool, body.into_config())
+    crate::http_config::write_http_config(&s.pool, body.into_config(), s.password.as_deref())
         .map(Json)
         .map_err(map_app_error)
 }

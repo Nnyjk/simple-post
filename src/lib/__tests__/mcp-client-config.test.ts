@@ -262,3 +262,27 @@ describe('the web form', () => {
     assert.doesNotMatch(unavailableReason(WEB), /MCP 未运行/);
   });
 });
+
+describe('the remote bearer', () => {
+  it('goes out as an Authorization header when the daemon authenticates', () => {
+    // 远程模式下守护进程带 bearer 闸；片段少了这个头就是「能复制、每次都 401」。
+    const entry = buildServerEntry(onlyPreset(), { ...RUNNING, bearer: 'tok' });
+    assert.ok(entry);
+    assert.deepEqual(entry.headers, { Authorization: 'Bearer tok' });
+  });
+
+  it('is absent when the daemon does not authenticate', () => {
+    const entry = buildServerEntry(onlyPreset(), RUNNING);
+    assert.ok(entry);
+    assert.equal('headers' in entry, false);
+  });
+
+  it('survives the round trip through the pasted config', () => {
+    const json = buildClientConfig(onlyPreset(), { ...WEB, bearer: 'tok' });
+    assert.ok(json);
+    const parsed = JSON.parse(json) as {
+      mcpServers: Record<string, { headers?: Record<string, string> }>;
+    };
+    assert.equal(parsed.mcpServers[MCP_SERVER_KEY]?.headers?.Authorization, 'Bearer tok');
+  });
+});
