@@ -11,6 +11,13 @@ use serde_json::Value;
 
 use crate::error::{http_status_to_rpc_code, ClientError};
 
+/// 桥一次请求的等待上限。
+///
+/// 桥只是 stdio 与 `serve-web` 之间的一跳，真正等多久由请求自己决定：集合批量执行里
+/// 一条慢端点（脚本、大响应、对方 30 秒才回）不该被桥先掐断。这里只留一个有限上限，
+/// 兜住「对端挂死不回」。
+pub const BRIDGE_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(1800);
+
 #[derive(Debug, Clone)]
 pub struct WebClient {
     base_url: String,
@@ -25,7 +32,7 @@ impl WebClient {
         let base_url = base_url.into();
         let mut builder = Client::builder()
             .pool_max_idle_per_host(4)
-            .timeout(std::time::Duration::from_secs(60));
+            .timeout(BRIDGE_REQUEST_TIMEOUT);
         // `base_url` 落在本机时才绕开代理：桥连的是自己那个守护进程的 loopback 监听口，
         // 系统代理（Windows 注册表 / `HTTP_PROXY`）会把这一跳接走，桥就再也连不上它自己
         // 起的服务。远端 `--url` 指向别的机器时保留环境里的代理 —— 那正是它出去要用的那一层。

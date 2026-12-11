@@ -28,3 +28,14 @@ fn an_unparseable_base_url_is_treated_as_remote() {
     assert!(!is_loopback_base("127.0.0.1:4173"));
     assert!(!is_loopback_base(""));
 }
+
+/// 桥一跳的等待上限必须远长于一条慢端点：60 秒会把批量执行里合法的慢请求掐成
+/// 传输错误，而请求自己的 `timeout_ms` 才是它该等的时间。
+#[test]
+fn the_bridge_waits_long_enough_for_a_slow_endpoint() {
+    assert!(
+        super::BRIDGE_REQUEST_TIMEOUT >= std::time::Duration::from_secs(1800),
+        "桥的超时被改回了短上限：{:?}",
+        super::BRIDGE_REQUEST_TIMEOUT
+    );
+}

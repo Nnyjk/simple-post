@@ -13,6 +13,7 @@
 //! 本工具；按项目的权限门在这里过，用的是目标节点**真实归属**的项目 id。
 
 use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -117,6 +118,21 @@ impl Counts {
     }
 }
 
+/// 一批请求默认的总预算：5 分钟。批量执行会在调用方等不到结论前先停下，只把已经
+/// 跑完的那些交回去。
+const DEFAULT_BUDGET_MS: u64 = 300_000;
+/// `budgetMs` 的上限：1 小时。0 表示不设预算。
+const MAX_BUDGET_MS: u64 = 3_600_000;
+
+/// 这一批的总预算。缺省按 [`DEFAULT_BUDGET_MS`]，0 = 不设预算，超过上限按上限算。
+fn batch_budget(args: &RunCollectionArgs) -> Option<Duration> {
+    match args.budget_ms {
+        Some(0) => None,
+        Some(ms) => Some(Duration::from_millis(ms.min(MAX_BUDGET_MS))),
+        None => Some(Duration::from_millis(DEFAULT_BUDGET_MS)),
+    }
+}
+
 pub(super) async fn tool_api_run_collection(
     state: &AppState,
     args: Value,
@@ -186,7 +202,17 @@ pub(super) async fn tool_api_run_collection(
     let mut counts = Counts::default();
     let mut total_duration_ms = 0u64;
 
-    for node in &endpoints {
+    // 总预算从这一刻起算，检查点放在每个端点开始之前：超了就不再开始新的端点，
+    // 已经跑完的那些照常进报告。单条的请求超时仍由它自己的 `timeout_ms` 管。
+    let started = Instant::now();
+    let budget = batch_budget(&a);
+    let mut not_run = 0usize;
+
+    for (index, node) in endpoints.iter().enumerate() {
+        if budget.is_some_and(|b| started.elapsed() >= b) {
+            not_run = endpoints.len() - index;
+            break;
+        }
         // 单条失败**不中断**整批：这一条记成失败，下一条照发。
         let outcome = match run_one(
             state,
@@ -248,8 +274,10 @@ pub(super) async fn tool_api_run_collection(
         "total": endpoints.len(),
         "success": counts.success,
         "failed": counts.failed,
-        // MCP 的调用是同步的，没有中止协议，故每一条都轮到过，`not_run` 恒为 0。
-        "not_run": 0,
+        // 预算用完时剩下的端点没有开始，`items` 里就没有它们；总数仍是一切端点的
+        // 条数，故 `total = 已归类 + not_run`。
+        "not_run": not_run,
+        "deadlineHit": not_run > 0,
         "status_counts": status_counts,
         "no_response": counts.no_response,
         "blocked": counts.blocked,

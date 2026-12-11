@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 use crate::mcp::{arg_bool_opt, arg_str, arg_str_opt, arg_u64_opt};
 use simple_post_core::domain::{BodyMode, Environment, HttpMethod, ModuleBaseUrl};
 
-use super::envelope::header_pairs_to_tuples;
+use super::envelope::{build_result_envelope, header_pairs_to_tuples};
 use super::input::{extract_settings, flatten_key_values, parse_auth, parse_body_mode};
 use super::{flatten_string_map, RunRequestArgs};
 
@@ -272,5 +272,71 @@ fn a_module_url_lives_in_the_env_cell() {
     assert_eq!(
         cell.map(|c| c.url.as_str()),
         Some("https://auth.example.com")
+    );
+}
+
+/// 长度不是 2 的「键值对」不能静默跳过：`["X"]` 丢掉的是一个调用方以为发出去的
+/// 头或参数。
+#[test]
+fn flatten_rejects_a_pair_that_is_not_two_elements() {
+    for bad in [json!([["X"]]), json!([["X", "1", "extra"]])] {
+        let err = flatten_string_map(Some(&bad), "h").expect_err("长度不是 2 的数组要报错");
+        let msg = err.to_string();
+        assert!(
+            msg.contains("h") && msg.contains("expected a [key, value] pair"),
+            "错误要带标签并说明期望形状，实际是：{msg}"
+        );
+    }
+}
+
+/// 结果信封里的正文只有一份：JSON 给 `body_json`，非 JSON 给 `body`。
+///
+/// 两样都给等于把同一段字节在上下文里写两遍，长正文直接翻倍。
+#[test]
+fn the_envelope_sends_the_body_once() {
+    use simple_post_core::http_executor::{HttpResponse, HttpResult};
+
+    fn response(content_type: &str, body: &str) -> HttpResponse {
+        HttpResponse {
+            status: 200,
+            status_text: "OK".into(),
+            duration_ms: 1,
+            size_bytes: body.len() as u64,
+            headers: vec![],
+            request_headers: vec![],
+            body: body.into(),
+            body_base64: None,
+            content_type: content_type.into(),
+            method: "GET".into(),
+            url: "http://example.test/x".into(),
+            truncated: false,
+        }
+    }
+
+    fn envelope_of(content_type: &str, body: &str) -> Value {
+        let result = HttpResult {
+            ok: true,
+            response: Some(response(content_type, body)),
+            error: None,
+        };
+        let out = build_result_envelope("GET", "http://example.test/x", &result, None, None, None);
+        let text = match &out.content[0] {
+            crate::mcp::CallToolContent::Text { text } => text.as_str(),
+        };
+        serde_json::from_str(text).expect("信封是 JSON")
+    }
+
+    let as_json = envelope_of("application/json", r#"{"a":1}"#);
+    assert_eq!(as_json["body_json"], json!({ "a": 1 }), "{as_json}");
+    assert!(
+        as_json.get("body").is_none(),
+        "JSON 正文不再重复发原文：{as_json}"
+    );
+
+    let as_text = envelope_of("text/plain", "hello");
+    assert_eq!(as_text["body"], json!("hello"), "{as_text}");
+    assert!(
+        as_text.get("body_json").is_none(),
+        "非 JSON 正文不带 body_json：{as_text}"
     );
 }

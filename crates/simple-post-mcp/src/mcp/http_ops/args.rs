@@ -91,4 +91,9 @@ pub(super) struct RunCollectionArgs {
     pub(super) environment_id: Option<String>,
     #[serde(default)]
     pub(super) settings_override: Option<Value>,
+    /// 这一批的总预算（毫秒）。缺省 300000（5 分钟）；0 表示不设预算；
+    /// 超过 3600000（1 小时）按上限算。预算用完就不再开始新的端点，已跑完的照常
+    /// 报告。
+    #[serde(default, rename = "budgetMs", alias = "budget_ms")]
+    pub(super) budget_ms: Option<u64>,
 }

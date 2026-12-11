@@ -206,6 +206,10 @@ placeholder name; a placeholder without an entry keeps its literal braces and bl
                     "settings_override": {
                         "type": "object",
                         "description": "Outbound knobs for every request in the batch, same shape as api_run_request's `settings_override`. `tls` takes snake_case keys: skip_verify, ca_certificate_path, client_certificate_path, client_key_path — one group, replacing each endpoint's own HTTPS settings as a whole."
+                    },
+                    "budgetMs": {
+                        "type": "integer",
+                        "description": "Batch budget ms, default 300000; 0 = none, max 3600000."
                     }
                 },
                 "additionalProperties": true,

@@ -69,7 +69,8 @@ fn the_report_identity_holds() {
     let counts = counts_of(&outcomes);
     let total = outcomes.len();
 
-    // MCP 的调用是同步的，没有中止协议，故每一条都轮到过，`not_run` 恒为 0。
+    // 预算用完时剩下的端点没有开始，它们在报告里记 `not_run`：恒等式是
+    // `总数 = 三类之和 + 未执行`。
     let not_run = 0;
     assert_eq!(
         total,
@@ -289,5 +290,125 @@ async fn an_invalid_tls_override_rejects_the_whole_batch() {
     assert!(
         matches!(err, AppError::Validation(_)),
         "整批拒绝要说清是入参不对：{err:?}"
+    );
+}
+
+// =========================================================================
+// 总预算：超了就不再开始新的端点
+// =========================================================================
+
+/// 回 200，但先等 `delay`：让一批里的第一条吃满预算。
+async fn slow_stub(delay: std::time::Duration) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let mut buf = vec![0u8; 16 * 1024];
+            let _ = sock.read(&mut buf).await;
+            tokio::time::sleep(delay).await;
+            let body = r#"{"ok":true}"#;
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = sock.write_all(response.as_bytes()).await;
+            let _ = sock.flush().await;
+        }
+    });
+    format!("http://127.0.0.1:{port}")
+}
+
+/// 一个集合下面挂两个端点，都指向 `base_url`。
+fn seed_two_endpoints(st: &AppState, base_url: &str) {
+    fn node(id: &str, kind: ResourceNodeType, parent: Option<&str>) -> ResourceNode {
+        ResourceNode {
+            id: id.into(),
+            root_id: "p_budget".into(),
+            parent_id: parent.map(String::from),
+            kind,
+            name: id.into(),
+            description: None,
+            sort_order: 0,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+    db::with_tx(&st.pool, |c| {
+        db::projects::create(
+            c,
+            &Project {
+                id: "p_budget".into(),
+                name: "P".into(),
+                description: None,
+                color: String::new(),
+                created_at: 0,
+                updated_at: 0,
+            },
+        )?;
+        db::permissions::set(c, "p_budget", Permission::Full)?;
+        db::nodes::create(c, &node("m_budget", ResourceNodeType::Module, None), None)?;
+        db::nodes::create(
+            c,
+            &node("col_slow", ResourceNodeType::Collection, Some("m_budget")),
+            None,
+        )?;
+        for id in ["e_budget_0", "e_budget_1"] {
+            let detail = EndpointDetail {
+                node_id: id.into(),
+                method: HttpMethod::Get,
+                url: "/x".into(),
+                base_url_override: Some(base_url.into()),
+                params: vec![],
+                path_params: vec![],
+                headers: vec![],
+                body: RequestBody::default(),
+                auth: Default::default(),
+                docs: None,
+                notes: None,
+                tags: vec![],
+                pre_request_script: None,
+                test_script: None,
+                tls: None,
+                responses: vec![],
+                protocol: Default::default(),
+                graphql: None,
+            };
+            db::nodes::create(
+                c,
+                &node(id, ResourceNodeType::Endpoint, Some("col_slow")),
+                Some(&detail),
+            )?;
+        }
+        Ok(())
+    })
+    .expect("seed");
+}
+
+/// 第一条耗时超过总预算后，第二条不再开始；已跑完的那条照常进报告。
+#[tokio::test]
+async fn the_batch_budget_stops_starting_new_endpoints() {
+    let st = mcp_state("budget");
+    let base = slow_stub(std::time::Duration::from_millis(200)).await;
+    seed_two_endpoints(&st, &base);
+
+    let result =
+        tool_api_run_collection(&st, json!({ "collection_id": "col_slow", "budgetMs": 100 }))
+            .await
+            .expect("批量调用本身不失败");
+    let report = report_of(&result);
+
+    assert_eq!(report["total"], json!(2), "{report}");
+    assert_eq!(report["deadlineHit"], json!(true), "{report}");
+    assert_eq!(report["not_run"], json!(1), "{report}");
+    assert_eq!(
+        report["items"].as_array().map(Vec::len),
+        Some(1),
+        "预算用完后不再开始新的端点：{report}"
+    );
+    assert_eq!(
+        report["items"][0]["success"],
+        json!(true),
+        "已跑完的那条照常报告：{report}"
     );
 }

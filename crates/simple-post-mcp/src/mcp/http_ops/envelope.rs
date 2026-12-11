@@ -35,13 +35,23 @@ pub(super) fn build_result_envelope(
                 "duration_ms": api.duration_ms,
                 "size_bytes": parsed.size_bytes,
                 "headers": api.headers,
-                "body": api.body,
-                "body_json": parsed.body_json,
                 "content_type": api.content_type,
                 "method": api.method,
                 "url": api.url,
                 "truncated": resp.truncated,
             });
+            // 正文只发一份：能解析成 JSON 的给结构化那份，其余的给原文。两样都给等于
+            // 把同样的字节在上下文里写两遍，长正文直接翻倍。
+            if let Value::Object(map) = &mut val {
+                match parsed.body_json {
+                    Some(json_body) => {
+                        map.insert("body_json".into(), json_body);
+                    }
+                    None => {
+                        map.insert("body".into(), Value::String(api.body));
+                    }
+                }
+            }
             if let Some(b) = base_url {
                 if !b.is_empty() {
                     if let Value::Object(map) = &mut val {
