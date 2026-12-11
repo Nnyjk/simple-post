@@ -34,15 +34,81 @@ const latestCellWrite = new Map<string, number>();
 /** 每一次写取一个号。 */
 let cellWriteSeq = 0;
 
-/**
- * 变量写请求的序号，键是 `值/禁用` 前缀 + 环境 id + 变量键。
- *
- * 回滚**只还原这一个 key**：变量写之间不排队，整包换回 `prev` 会把这次失败之后已经写成功
- * 的别的 key 一起抹掉（慢的 A 失败时，快的 B 早已写完）。
- */
-const latestVarWrite = new Map<string, number>();
+/** 同一个 key 上尚未落库的写；**最后一条**决定界面显示什么。 */
+interface KeyWrites<T> {
+  /** 服务端已经确认的取值：一串写全部失败时界面回到它。 */
+  confirmed: T;
+  pending: { ticket: number; value: T }[];
+}
+
+/** 变量写请求的序号，键是 `值/禁用` 前缀 + 环境 id + 变量键。 */
+const valueWrites = new Map<string, KeyWrites<string | null>>();
+const disabledWrites = new Map<string, KeyWrites<boolean>>();
 /** 每一次变量写取一个号。 */
 let varWriteSeq = 0;
+
+/**
+ * 记下一条尚未落库的写。第一条写才记录 `confirmed`——更晚的写看起来接在前一条的乐观值上，
+ * 但那条还没落库，服务端仍是 `confirmed`。
+ */
+function beginKeyWrite<T>(
+  writes: Map<string, KeyWrites<T>>,
+  key: string,
+  ticket: number,
+  confirmed: T,
+  value: T,
+): void {
+  const state = writes.get(key);
+  if (state) state.pending.push({ ticket, value });
+  else writes.set(key, { confirmed, pending: [{ ticket, value }] });
+}
+
+/**
+ * 一条写落定后，界面该显示什么；`undefined` 表示不需要改动。
+ *
+ * 失败时按**剩下还没落库的写**回退：都落定了就回 `confirmed`（服务端手上的值），否则回
+ * 最后一条仍在飞的乐观值。只看「失败的是不是最新一条」会在同一 key 连续两次失败时把界面
+ * 停在一个从未落库的值上。
+ */
+function settleKeyWrite<T>(
+  writes: Map<string, KeyWrites<T>>,
+  key: string,
+  ticket: number,
+  ok: boolean,
+): T | undefined {
+  const state = writes.get(key);
+  if (!state) return undefined;
+  const at = state.pending.findIndex((w) => w.ticket === ticket);
+  if (at < 0) return undefined;
+  const [settled] = state.pending.splice(at, 1);
+  // 服务端手上的值跟着成功的那条走；失败的那条不改变它。
+  if (ok) state.confirmed = settled.value;
+  if (state.pending.length === 0) {
+    writes.delete(key);
+    return ok ? undefined : state.confirmed;
+  }
+  return ok ? undefined : state.pending[state.pending.length - 1].value;
+}
+
+/** 把变量的一个取值写进这份环境副本；`null` 表示删除。没有变化时原样返回。 */
+function withVar(env: Environment, key: string, value: string | null): Environment {
+  if (value === null) {
+    if (!Object.hasOwn(env.variables, key)) return env;
+    const variables = { ...env.variables };
+    delete variables[key];
+    return { ...env, variables };
+  }
+  if (env.variables[key] === value) return env;
+  return { ...env, variables: { ...env.variables, [key]: value } };
+}
+
+/** 把变量的停用开关写进这份环境副本。没有变化时原样返回。 */
+function withVarDisabled(env: Environment, key: string, disabled: boolean): Environment {
+  const current = env.disabledVariables ?? [];
+  if (current.includes(key) === disabled) return env;
+  const disabledVariables = disabled ? [...current, key].sort() : current.filter((k) => k !== key);
+  return { ...env, disabledVariables };
+}
 
 /** CRUD 切片拥有的 environment 动作。 */
 export interface EnvironmentCrudActions {
@@ -93,73 +159,54 @@ export const createEnvironmentCrud: StateCreator<AppState, [], [], EnvironmentCr
     if (!prev) return;
     const writeKey = ['v', envId, key].join('\u0000');
     const ticket = ++varWriteSeq;
-    latestVarWrite.set(writeKey, ticket);
-    const variables = { ...prev.variables };
-    if (value === null) delete variables[key];
-    else variables[key] = value;
-    const optimistic: Environment = {
-      ...prev,
-      variables,
-    };
+    const confirmed = Object.hasOwn(prev.variables, key) ? prev.variables[key] : null;
+    beginKeyWrite(valueWrites, writeKey, ticket, confirmed, value);
     set((s) => ({
-      environments: s.environments.map((env) => (env.id === envId ? optimistic : env)),
+      environments: s.environments.map((env) =>
+        env.id === envId ? withVar(env, key, value) : env,
+      ),
     }));
-    await invokeWithRollback(
+    const ok = await invokeWithRollback(
       'environments_set_var',
       () => invokeCmd<Environment>(COMMANDS.environmentsSetVar, { envId, key, value }),
       () => {
-        // 只有这个 key 最新的一次写失败时才回滚。更晚的写已经写过它（或别的 key），整包
-        // 恢复会把那些成功的写入一起抹掉。
-        if (latestVarWrite.get(writeKey) !== ticket) return;
+        const shown = settleKeyWrite(valueWrites, writeKey, ticket, false);
+        if (shown === undefined) return;
         set((s) => ({
-          environments: s.environments.map((env) => {
-            if (env.id !== envId) return env;
-            const restored = { ...env.variables };
-            if (Object.hasOwn(prev.variables, key)) restored[key] = prev.variables[key];
-            else delete restored[key];
-            return { ...env, variables: restored };
-          }),
+          environments: s.environments.map((env) =>
+            env.id === envId ? withVar(env, key, shown) : env,
+          ),
         }));
       },
     );
+    if (ok) settleKeyWrite(valueWrites, writeKey, ticket, true);
   },
   setEnvironmentVarDisabled: async (envId, key, disabled) => {
     const prev = get().environments.find((e) => e.id === envId);
     if (!prev) return;
     const writeKey = ['d', envId, key].join('\u0000');
     const ticket = ++varWriteSeq;
-    latestVarWrite.set(writeKey, ticket);
-    const disabledVariables = prev.disabledVariables ?? [];
-    const wasDisabled = disabledVariables.includes(key);
-    const optimistic: Environment = {
-      ...prev,
-      disabledVariables: disabled
-        ? Array.from(new Set([...disabledVariables, key])).sort()
-        : disabledVariables.filter((k) => k !== key),
-    };
+    const wasDisabled = (prev.disabledVariables ?? []).includes(key);
+    beginKeyWrite(disabledWrites, writeKey, ticket, wasDisabled, disabled);
     set((s) => ({
-      environments: s.environments.map((env) => (env.id === envId ? optimistic : env)),
+      environments: s.environments.map((env) =>
+        env.id === envId ? withVarDisabled(env, key, disabled) : env,
+      ),
     }));
-    await invokeWithRollback(
+    const ok = await invokeWithRollback(
       'environments_set_var_disabled',
       () => invokeCmd<Environment>(COMMANDS.environmentsSetVarDisabled, { envId, key, disabled }),
       () => {
-        // 与值写入同一条纪律：只还原这个 key 的开关，别的变量刚改完的开关留着。
-        if (latestVarWrite.get(writeKey) !== ticket) return;
+        const shown = settleKeyWrite(disabledWrites, writeKey, ticket, false);
+        if (shown === undefined) return;
         set((s) => ({
-          environments: s.environments.map((env) => {
-            if (env.id !== envId) return env;
-            const current = env.disabledVariables ?? [];
-            const restored = wasDisabled
-              ? current.includes(key)
-                ? current
-                : [...current, key].sort()
-              : current.filter((k) => k !== key);
-            return { ...env, disabledVariables: restored };
-          }),
+          environments: s.environments.map((env) =>
+            env.id === envId ? withVarDisabled(env, key, shown) : env,
+          ),
         }));
       },
     );
+    if (ok) settleKeyWrite(disabledWrites, writeKey, ticket, true);
   },
   renameEnvironmentVar: async (envId, fromKey, toKey) => {
     const prev = get().environments.find((e) => e.id === envId);
