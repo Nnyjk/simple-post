@@ -283,8 +283,9 @@ export function useTransfer(options: UseTransferOptions = {}) {
       setResult(r);
       setPhase('done');
       // 导入在服务端落地址，而项目行只在 bootstrap 第一层加载过一次——不刷新就看不见它。
+      // 这两步是工作区级的：提交已经落库，即使用户在等待期间关掉弹窗，树也必须看到它，
+      // 故这里**不再**按会话丢弃（上面那次已经守住了 state 写入）。
       await useAppStore.getState().refreshProjects();
-      if (!isCurrentSession(ticket, opened)) return;
       await options.onImported?.(session.moduleId, r.createdCollectionIds);
     } catch (e) {
       if (!isCurrentSession(ticket, opened)) return;

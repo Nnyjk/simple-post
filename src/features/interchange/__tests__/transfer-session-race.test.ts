@@ -84,19 +84,24 @@ describe('传输会话的版本号', () => {
     assert.ok(invoke < guard && guard < write, '检查要落在 await 之后、写 state 之前');
   });
 
-  it('commit 的每一步结果回来前都核对会话', () => {
+  it('commit 的会话检查只守护 state 写入', () => {
     const commit = slice('const commit = useCallback', 'const save = useCallback');
     const guard = 'if (!isCurrentSession(ticket, opened)) return;';
-    assert.equal(commit.split(guard).length - 1, 3, '提交、刷新项目、失败分支三处都要检查');
+    assert.equal(commit.split(guard).length - 1, 2, '提交结果与失败分支两处要检查');
 
     const invoke = indexIn(commit, 'await invokeCmd<ImportCommitResult>', '提交调用');
     const firstGuard = indexIn(commit, guard, '提交后的会话检查');
     const result = indexIn(commit, 'setResult(r);', '提交结果写回');
     assert.ok(invoke < firstGuard && firstGuard < result, '结果写回前先核对会话');
 
+    // 刷新项目与展开模块是工作区级的：提交已经落库，用户即使关掉弹窗也必须看到它。
+    // 守在这里会让「先点完成、IPC 才回来」永久吞掉那次树刷新。
     const refresh = indexIn(commit, 'await useAppStore.getState().refreshProjects();', '项目刷新');
-    const secondGuard = commit.indexOf(guard, refresh);
     const imported = indexIn(commit, 'await options.onImported?.(', '导入完成回调');
-    assert.ok(refresh < secondGuard && secondGuard < imported, '刷新之后、回调之前再核对一次');
+    assert.equal(
+      commit.slice(refresh, imported).includes(guard),
+      false,
+      '刷新与回调之间不再核对会话',
+    );
   });
 });
