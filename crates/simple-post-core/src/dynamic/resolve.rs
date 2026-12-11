@@ -349,7 +349,9 @@ async fn fetch_one(
         return failure_fallback(ctx, def, &env_key, error);
     }
 
-    let expires_at = now + def.ttl_seconds * 1000;
+    // 写入口把 ttl 夹在 0..=365 天，但库里可能躺着旧行或绕过写入口的行：饱和乘加让
+    // 极端值停在 `i64::MAX`（最晚到期），而不是溢出成过去的时刻或 panic。
+    let expires_at = now.saturating_add(def.ttl_seconds.saturating_mul(1000));
     let entry = DynamicCacheEntry {
         definition_id: def.id.clone(),
         environment_id: env_key.clone(),

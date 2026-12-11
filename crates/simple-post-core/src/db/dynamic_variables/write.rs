@@ -21,6 +21,7 @@ pub fn create(conn: &mut Connection, def: &DynamicVariable) -> Result<(), AppErr
             def.name
         )));
     }
+    check_ttl(def.ttl_seconds)?;
     // 归属项目必须存在：`project_id` 是指向 `projects.id` 的外键，项目不存在时插入会以
     // 一个外键错误收场，那个错误读不出是哪个项目 id 写错了。
     if let Some(project_id) = def.project_id.as_deref() {
@@ -117,6 +118,9 @@ pub fn update(
     patch: DynamicVariablePatch,
 ) -> Result<DynamicVariable, AppError> {
     let current = get(conn, id)?;
+    if let Some(ttl_seconds) = patch.ttl_seconds {
+        check_ttl(ttl_seconds)?;
+    }
     // 改完之后这条定义会落在哪个项目里。归属项目变了，重名检查就得在新项目里做。
     let next_project_id = match patch.project_id.as_deref() {
         None => current.project_id.clone(),
@@ -370,6 +374,20 @@ pub fn delete(conn: &mut Connection, id: &str) -> Result<(), AppError> {
     let rows = conn.execute("DELETE FROM dynamic_variables WHERE id = ?1", params![id])?;
     if rows == 0 {
         return Err(AppError::NotFound(format!("dynamic_variable {id}")));
+    }
+    Ok(())
+}
+
+/// 缓存有效期必须落在 `0..=365 天`。
+///
+/// 上界不是洁癖：解析侧用 `ttl_seconds * 1000` 算到期毫秒，没有上界时一个极大的值在那里
+/// 溢出（debug 下 panic，release 下回绕成一个过去的时刻，缓存等于永不命中）。
+fn check_ttl(ttl_seconds: i64) -> Result<(), AppError> {
+    if !(0..=crate::domain::MAX_TTL_SECONDS).contains(&ttl_seconds) {
+        return Err(AppError::Validation(format!(
+            "缓存有效期必须在 0 到 {} 秒之间（365 天）",
+            crate::domain::MAX_TTL_SECONDS
+        )));
     }
     Ok(())
 }

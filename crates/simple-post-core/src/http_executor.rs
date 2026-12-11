@@ -925,7 +925,8 @@ pub(crate) fn describe_reqwest_error(error: &reqwest::Error) -> String {
 }
 
 /// 把 0 归一到用户默认旋钮：0 不是「不设上限」，而是界面或 MCP 把没填的字段当 0 送上来。
-/// 返回本次请求实际使用的（总超时毫秒，响应体上限 KB），上限按 `u32` 饱和。
+/// 返回本次请求实际使用的（总超时毫秒，响应体上限 KB），上限夹到
+/// [`crate::domain::MAX_RESPONSE_SIZE_KB`]。
 pub(crate) fn effective_limits(timeout_ms: u64, max_response_size_kb: u64) -> (u64, u32) {
     let defaults = crate::domain::RequestSettings::default();
     let timeout = if timeout_ms == 0 {
@@ -938,7 +939,7 @@ pub(crate) fn effective_limits(timeout_ms: u64, max_response_size_kb: u64) -> (u
     } else {
         max_response_size_kb
     };
-    (timeout, kb.min(u64::from(u32::MAX)) as u32)
+    (timeout, kb.min(crate::domain::MAX_RESPONSE_SIZE_KB) as u32)
 }
 
 pub async fn execute_with_uploads(

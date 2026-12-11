@@ -333,6 +333,19 @@ fn writing_request_settings_accepts_an_ordinary_path() {
     assert!(back.tls.skip_verify);
 }
 
+/// 上限有天花板：读侧会把超限的值夹住，写侧则当场说清界限，免得设置里存着一个
+/// 永远用不上的数。
+#[test]
+fn writing_request_settings_rejects_a_response_limit_past_64_mib() {
+    let pool = fresh_pool();
+    let settings = crate::domain::RequestSettings {
+        max_response_size_kb: crate::domain::MAX_RESPONSE_SIZE_KB + 1,
+        ..Default::default()
+    };
+    let err = db::with_tx(&pool, |c| set_request_settings(c, &settings)).unwrap_err();
+    assert!(matches!(err, AppError::Validation(_)), "got {err:?}");
+}
+
 /// 通用写入口（`PUT /api/preferences`）写来的值若读不出 `RequestSettings`，那不是「这一行
 /// 不归我管」——它是一个形状不对的请求体，必须被拒。
 ///

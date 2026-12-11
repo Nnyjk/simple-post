@@ -48,6 +48,14 @@ pub fn set<T: Serialize>(conn: &mut Connection, key: &str, value: &T) -> Result<
             ))
         })?;
         settings.tls.validate()?;
+        // 上限的读侧还会夹一次（旧行可能已经在库里），这里让写错的人当场看到界限，
+        // 而不是设置存下去了、每次请求却用着另一个数。
+        if settings.max_response_size_kb > crate::domain::MAX_RESPONSE_SIZE_KB {
+            return Err(AppError::Validation(format!(
+                "maxResponseSizeKb 最大 {} KB（64 MiB）",
+                crate::domain::MAX_RESPONSE_SIZE_KB
+            )));
+        }
         serde_json::to_string(&settings)?
     } else {
         raw
@@ -109,6 +117,12 @@ pub mod keys {
     /// 经 [`set`] 存为 **JSON 编码的** [`crate::domain::McpHttpConfig`]——编码不是可选项，手工写入的
     /// 裸对象在读取时解析失败，[`mcp_http_config`] 会把它报成错误而不是静默退回默认值。
     pub const MCP_HTTP_CONFIG: &str = "mcp.http_config";
+
+    /// `"mcp.remote_token"` → string。**只在 `allowRemote` 打开时存在。** 守护进程的 bearer
+    /// 闸接受的令牌：远程访问必须有口令，而桌面形态没有用户输入的口令，故由本进程首次
+    /// 需要时用 SQLite 的 CSPRNG 生成一枚并留在这里，经环境变量交给守护进程，并经设置页
+    /// 的「接入配置」片段交给 AI 客户端。`serve-web` 带 `--password` 时用那个口令，不读这一行。
+    pub const MCP_REMOTE_TOKEN: &str = "mcp.remote_token";
 
     /// `"request_settings"` → object。**用户可配置的出站请求旋钮**（超时 / 跟随重定向 /
     /// 最大响应体积），值是 JSON 编码的 [`crate::domain::RequestSettings`]。

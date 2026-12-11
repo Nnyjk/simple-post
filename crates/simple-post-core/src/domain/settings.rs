@@ -102,6 +102,12 @@ impl TlsSettings {
     }
 }
 
+/// 响应体上限的绝对天花板：64 MiB。
+///
+/// 用户可配，但没有这道上限时一个写错的数字（或一次整体替换）就能让每次请求都把几 GB
+/// 读进内存。读侧（`effective_limits`）与写侧（`preferences::set`）都按它夹一次。
+pub const MAX_RESPONSE_SIZE_KB: u64 = 65_536;
+
 /// 出站请求旋钮。单例，作为 JSON blob 存在 `preferences` KV 表里，而非自成一表。
 ///
 /// 容器级 `#[serde(default)]` 的分量在**读**侧而非写侧：存下的 blob 可能缺后来新增的字段，

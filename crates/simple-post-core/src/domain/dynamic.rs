@@ -10,6 +10,12 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+/// 缓存有效期的上限（秒）：365 天。
+///
+/// `ttl_seconds * 1000` 进毫秒；没有上限时一个极大的值会在算到期时刻时溢出。写入口按它夹，
+/// 读侧另用饱和乘加兜底（库里可能已经躺着旧行）。
+pub const MAX_TTL_SECONDS: i64 = 31_536_000;
+
 /// 值的序列化形态。
 ///
 /// - `auto`：对象与数组给裸 JSON 片段，标量给纯文本。默认形态。

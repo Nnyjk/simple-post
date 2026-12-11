@@ -1485,3 +1485,20 @@ fn body_size_limit_is_inclusive_and_named_in_the_message() {
         "消息里要写出上限，调用方才知道该缩到多少：{err}"
     );
 }
+
+/// 用户设置里的上限不是信任边界：一个写错的数字不该让每次请求都往内存里读几 GB。
+#[test]
+fn an_absurd_response_limit_is_clamped_to_64_mib() {
+    assert_eq!(
+        effective_limits(1_000, u64::MAX),
+        (1_000, crate::domain::MAX_RESPONSE_SIZE_KB as u32)
+    );
+    assert_eq!(
+        effective_limits(1_000, crate::domain::MAX_RESPONSE_SIZE_KB + 1),
+        (1_000, crate::domain::MAX_RESPONSE_SIZE_KB as u32)
+    );
+    assert_eq!(
+        effective_limits(1_000, crate::domain::MAX_RESPONSE_SIZE_KB),
+        (1_000, crate::domain::MAX_RESPONSE_SIZE_KB as u32)
+    );
+}

@@ -248,3 +248,44 @@ fn changing_the_inline_source_drops_the_auto_fetched_rows() {
         "换了数据源，旧值不再成立"
     );
 }
+
+#[test]
+fn create_rejects_a_ttl_past_one_year() {
+    let (pool, _dir) = fresh_pool();
+    for ttl in [crate::domain::MAX_TTL_SECONDS + 1, i64::MAX, -1] {
+        let mut def = definition("d_ttl", "sns");
+        def.ttl_seconds = ttl;
+        let err = db::with_tx(&pool, |c| create(c, &def)).unwrap_err();
+        assert!(
+            matches!(err, AppError::Validation(_)),
+            "ttl={ttl} 必须被拒绝：{err:?}"
+        );
+    }
+}
+
+#[test]
+fn update_rejects_a_ttl_past_one_year() {
+    let (pool, _dir) = fresh_pool();
+    db::with_tx(&pool, |c| create(c, &definition("d1", "sns"))).unwrap();
+
+    for ttl in [crate::domain::MAX_TTL_SECONDS + 1, i64::MAX] {
+        let err = db::with_tx(&pool, |c| {
+            update(
+                c,
+                "d1",
+                DynamicVariablePatch {
+                    ttl_seconds: Some(ttl),
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap_err();
+        assert!(
+            matches!(err, AppError::Validation(_)),
+            "ttl={ttl} 必须被拒绝：{err:?}"
+        );
+    }
+
+    let stored = db::with_conn(&pool, |c| get(c, "d1")).unwrap();
+    assert_eq!(stored.ttl_seconds, 60, "被拒绝的写入不改动旧值");
+}

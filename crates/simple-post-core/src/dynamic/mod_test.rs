@@ -2165,3 +2165,24 @@ async fn a_value_that_expires_during_the_fetch_stands_in_when_the_fetch_fails() 
     assert_eq!(status.value.as_deref(), Some("[1]"));
     assert!(status.error.is_some(), "取数失败仍要记一条错误");
 }
+
+/// 极端 `ttl_seconds` 不该在算到期时刻时溢出。
+///
+/// 写入口把 TTL 夹在一年以内，但库里可能躺着旧行：解析侧的 `ttl_seconds * 1000` 在
+/// debug 下 panic、release 下回绕成过去的时刻（缓存永不命中）。饱和乘加让上限停在
+/// `i64::MAX`，即「最晚到期」。
+#[tokio::test]
+async fn an_extreme_ttl_saturates_instead_of_overflowing() {
+    let (pool, _dir) = seeded_pool();
+    let mut def = db::with_conn(&pool, |c| db::dynamic_variables::get(c, "d1")).expect("定义");
+    def.ttl_seconds = i64::MAX;
+
+    let fetcher = CountingFetcher::new("\"v\"");
+    let status = resolve_definition(&context(&pool), &def, true, &fetcher)
+        .await
+        .expect("解析");
+
+    assert_eq!(status.value.as_deref(), Some("v"));
+    let expires_at = status.expires_at.expect("写进缓存就有到期时间");
+    assert!(expires_at > crate::domain::now_ms(), "到期时刻必须还在将来");
+}
