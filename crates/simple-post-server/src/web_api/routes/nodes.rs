@@ -171,33 +171,39 @@ mod tests;
 /// `GET /api/nodes`
 ///
 /// `rootId` 把结果收窄到一个项目——SPA 总有且只有一个当前项目，故这一个参数就能覆盖按项目/
-/// 按类型/搜索三种列表。`type` 与 `q` 是可选过滤；`q` 搜端点的 name、url 与 description，
-/// 故它要进 `endpoint_details` 而不是只匹配节点。
+/// 按类型/搜索三种列表。`type` 与 `q` 是可选过滤，且**叠加**：带 `q` 时搜索同样落在
+/// `rootId`/`type` 范围内。`q` 搜端点的 name、url 与 description，故它要进
+/// `endpoint_details` 而不是只匹配节点。
 pub(crate) async fn nodes_list(
     State(s): State<Arc<WebState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
+    let kind = match params.get("type") {
+        Some(t) => Some(ResourceNodeType::parse(t).ok_or_else(|| {
+            map_app_error(AppError::Validation(format!("unknown node type {t:?}")))
+        })?),
+        None => None,
+    };
+    let root_id = params.get("rootId").map(String::as_str);
+    if kind.is_some() && root_id.is_none() {
+        return Err(map_app_error(AppError::Validation(
+            "type filter requires rootId".into(),
+        )));
+    }
     let rows = match params.get("q") {
-        Some(q) => db::with_conn(&s.pool, |c| db::nodes::search(c, q)).map_err(map_app_error)?,
-        None => match params.get("type") {
-            Some(t) => {
-                let kind = ResourceNodeType::parse(t).ok_or_else(|| {
-                    map_app_error(AppError::Validation(format!("unknown node type {t:?}")))
-                })?;
-                let root_id = params.get("rootId").map(String::as_str).ok_or_else(|| {
-                    map_app_error(AppError::Validation("type filter requires rootId".into()))
-                })?;
-                db::with_conn(&s.pool, |c| {
-                    db::nodes::list_by_root_and_type(c, root_id, kind)
-                })
-                .map_err(map_app_error)?
+        Some(q) => db::with_conn(&s.pool, |c| db::nodes::search_scoped(c, q, root_id, kind))
+            .map_err(map_app_error)?,
+        None => match (kind, root_id) {
+            (Some(k), Some(root)) => {
+                db::with_conn(&s.pool, |c| db::nodes::list_by_root_and_type(c, root, k))
+                    .map_err(map_app_error)?
             }
-            None => match params.get("rootId") {
-                Some(root_id) => db::with_conn(&s.pool, |c| db::nodes::list_by_root(c, root_id))
-                    .map_err(map_app_error)?,
-                // 首屏还没有当前项目时返回整棵树，好让 SPA 仍能渲染出点什么。
-                None => db::with_conn(&s.pool, db::nodes::list_all).map_err(map_app_error)?,
-            },
+            (None, Some(root)) => db::with_conn(&s.pool, |c| db::nodes::list_by_root(c, root))
+                .map_err(map_app_error)?,
+            // 首屏还没有当前项目时返回整棵树，好让 SPA 仍能渲染出点什么。
+            (None, None) => db::with_conn(&s.pool, db::nodes::list_all).map_err(map_app_error)?,
+            // 上面已经把这个组合拒掉了。
+            (Some(_), None) => unreachable!("type filter without rootId is rejected above"),
         },
     };
     Ok(Json(

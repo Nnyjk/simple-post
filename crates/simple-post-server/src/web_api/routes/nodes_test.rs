@@ -64,6 +64,50 @@ async fn seed_project(dir: &std::path::Path) -> String {
 }
 
 #[tokio::test]
+async fn search_honours_root_and_type_filters() {
+    let (addr, dir) = serve_test_router().await;
+
+    let pool = crate::db::init(&dir).expect("db init");
+    crate::db::with_tx(&pool, |c| {
+        c.execute_batch(
+            "INSERT INTO projects (id, name, color, created_at, updated_at) \
+             VALUES ('p1', 'one', '#000', 1, 1), ('p2', 'two', '#000', 1, 1);
+             INSERT INTO nodes (id, root_id, parent_id, type, name, sort_order, created_at, updated_at) \
+             VALUES ('m1', 'p1', NULL, 'module', '订单', 0, 1, 1),
+                    ('m2', 'p2', NULL, 'module', '订单', 0, 1, 1),
+                    ('e1', 'p1', 'm1', 'endpoint', '订单列表', 0, 1, 1);",
+        )?;
+        Ok(())
+    })
+    .expect("seed nodes");
+
+    let fetch = |query: &'static str| {
+        let url = format!("http://{addr}/api/nodes{query}");
+        async move {
+            let response = reqwest::Client::new()
+                .get(url)
+                .send()
+                .await
+                .expect("request completes");
+            assert_eq!(response.status(), 200, "{query}");
+            let body: Vec<serde_json::Value> = response.json().await.expect("json body");
+            body.into_iter()
+                .map(|n| n["id"].as_str().unwrap_or_default().to_string())
+                .collect::<Vec<_>>()
+        }
+    };
+
+    assert_eq!(
+        fetch("?q=%E8%AE%A2%E5%8D%95&rootId=p1").await,
+        vec!["e1", "m1"]
+    );
+    assert_eq!(
+        fetch("?q=%E8%AE%A2%E5%8D%95&rootId=p1&type=endpoint").await,
+        vec!["e1"]
+    );
+}
+
+#[tokio::test]
 async fn a_body_without_an_id_gets_one_from_the_server() {
     let (addr, dir) = serve_test_router().await;
     let project_id = seed_project(&dir).await;

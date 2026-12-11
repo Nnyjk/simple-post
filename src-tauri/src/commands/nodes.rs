@@ -16,7 +16,7 @@ use super::dto::CreateEndpointDetailOpts;
 /// 某项目下的全部节点；不给 `root_id` 则全库。
 ///
 /// `kind` 收窄到单一类型，`query` 走子串搜索（要 join `endpoint_details`，`url` 在那）。
-/// `query` 优先于 `kind`：跨类型搜索是调用方自己就能加的过滤，后端替它在两者间猜才是猜。
+/// 三者叠加：带 `query` 时搜索同样落在 `root_id`/`kind` 范围内，与 REST 半边一致。
 #[tauri::command]
 pub fn nodes_list(
     state: State<DbPool>,
@@ -24,9 +24,6 @@ pub fn nodes_list(
     kind: Option<String>,
     query: Option<String>,
 ) -> Result<Vec<ResourceNode>, AppError> {
-    if let Some(q) = query.filter(|q| !q.is_empty()) {
-        return crate::db::with_conn(&state, |c| crate::db::nodes::search(c, &q));
-    }
     let kind = match kind.filter(|k| !k.is_empty()) {
         Some(k) => Some(
             ResourceNodeType::parse(&k)
@@ -38,6 +35,11 @@ pub fn nodes_list(
     // 另一个项目的树。
     if kind.is_some() && root_id.is_none() {
         return Err(AppError::Validation("type filter requires rootId".into()));
+    }
+    if let Some(q) = query.filter(|q| !q.is_empty()) {
+        return crate::db::with_conn(&state, |c| {
+            crate::db::nodes::search_scoped(c, &q, root_id.as_deref(), kind)
+        });
     }
     crate::db::with_conn(&state, |c| match (kind, root_id.as_deref()) {
         (Some(k), Some(root)) => crate::db::nodes::list_by_root_and_type(c, root, k),
