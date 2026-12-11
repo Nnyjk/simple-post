@@ -313,7 +313,38 @@ const ADDED_COLUMNS: &[(&str, &str, &str)] = &[
 ///
 /// `PRAGMA table_info` 扫描刻意直白：`schema.sql` 尚未创建的表不返回行，于是被跳过，
 /// 而不是让整个启动失败。
+///
+/// 整段补列跑在**一次写事务**里。判定与 `ALTER` 之间若没有事务，两个同时启动的进程会在
+/// 这里撞车：都判定为缺列，先到的那条 `ALTER` 生效，后到的那条报 `duplicate column name`
+/// 并让 `db::init` 失败（GUI 与守护进程随之退出）。`BEGIN IMMEDIATE` 先拿写锁，排队的
+/// 第二个进程在事务内重查时就能看见那一列。调用方若已开着事务，退到 SAVEPOINT，不接管
+/// 别人的事务边界。
 fn add_missing_columns(conn: &mut Connection) -> Result<(), AppError> {
+    let own_tx = conn.is_autocommit();
+    if own_tx {
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+    } else {
+        conn.execute_batch("SAVEPOINT add_missing_columns")?;
+    }
+
+    let added = add_columns_locked(conn);
+    match (&added, own_tx) {
+        (Ok(()), true) => conn.execute_batch("COMMIT")?,
+        (Ok(()), false) => conn.execute_batch("RELEASE add_missing_columns")?,
+        // 回滚只是尽力松开锁；真正的成因是 `added`，不要用回滚的错误盖掉它。
+        (Err(_), true) => {
+            let _ = conn.execute_batch("ROLLBACK");
+        }
+        (Err(_), false) => {
+            let _ =
+                conn.execute_batch("ROLLBACK TO add_missing_columns; RELEASE add_missing_columns");
+        }
+    }
+    added
+}
+
+/// [`add_missing_columns`] 的事务内半段：写锁已在手，逐列判定并补上。
+fn add_columns_locked(conn: &mut Connection) -> Result<(), AppError> {
     for (table, column, decl) in ADDED_COLUMNS {
         // 表还不存在 → 跳过：`SCHEMA_SQL` 随后会按当前形状把它建出来，那份形状里
         // 本来就带着这一列。少了这一步判断，ALTER 会对着不存在的表报错，整个

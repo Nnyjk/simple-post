@@ -87,16 +87,34 @@ fn like_pattern(q: &str) -> String {
 /// 只想只读的话 `with_conn` 足够；调用方若还要读命中 endpoint 的详情，则必须在
 /// `db::with_tx` 内调用——join 本身是只读的。
 pub fn search(conn: &mut Connection, q: &str) -> Result<Vec<ResourceNode>, AppError> {
+    search_scoped(conn, q, None, None)
+}
+
+/// 同 [`search`]，可再按项目（`root_id`）与节点类型收窄。两个过滤都可缺席。
+///
+/// 过滤条件走绑定参数而不是拼进 SQL：`root_id` 是调用方给的值，`kind` 由
+/// [`ResourceNodeType::as_str`] 收敛成三个字面量之一。
+pub fn search_scoped(
+    conn: &mut Connection,
+    q: &str,
+    root_id: Option<&str>,
+    kind: Option<ResourceNodeType>,
+) -> Result<Vec<ResourceNode>, AppError> {
     let pattern = like_pattern(q);
     let sql = format!(
         "SELECT {COLUMNS_N} FROM nodes n \
          LEFT JOIN endpoint_details e ON e.node_id = n.id \
-         WHERE n.name LIKE ?1 ESCAPE '!' OR n.description LIKE ?1 ESCAPE '!' \
-            OR (n.type = 'endpoint' AND e.url LIKE ?1 ESCAPE '!') \
+         WHERE (n.name LIKE ?1 ESCAPE '!' OR n.description LIKE ?1 ESCAPE '!' \
+            OR (n.type = 'endpoint' AND e.url LIKE ?1 ESCAPE '!')) \
+           AND (?2 IS NULL OR n.root_id = ?2) \
+           AND (?3 IS NULL OR n.type = ?3) \
          ORDER BY n.root_id ASC, n.sort_order ASC, n.id ASC"
     );
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt.query_map(params![pattern], row_to_node)?;
+    let rows = stmt.query_map(
+        params![pattern, root_id, kind.map(|k| k.as_str())],
+        row_to_node,
+    )?;
     let mut out = Vec::new();
     for r in rows {
         out.push(r.map_err(AppError::Sqlite)?);
@@ -334,6 +352,9 @@ pub struct SearchHit {
     pub path: Vec<String>,
 }
 
+/// 一次向上溯源最多取多少层祖先。数据里的环会让无上限的递归永远转下去。
+const MAX_ANCESTOR_DEPTH: usize = 64;
+
 /// 搜索接口并返回它们的路径。最多返回 `limit` 条。
 pub fn search_paths(
     conn: &mut Connection,
@@ -342,75 +363,69 @@ pub fn search_paths(
 ) -> Result<Vec<SearchHit>, AppError> {
     let pattern = like_pattern(q);
     let mut stmt = conn.prepare(&format!(
-        "SELECT {COLUMNS_N} FROM nodes n \
+        "SELECT {COLUMNS_N}, pr.name FROM nodes n \
          LEFT JOIN endpoint_details e ON e.node_id = n.id \
+         LEFT JOIN projects pr ON pr.id = n.root_id \
          WHERE n.type = 'endpoint' \
            AND (n.name LIKE ?1 ESCAPE '!' OR n.description LIKE ?1 ESCAPE '!' OR e.url LIKE ?1 ESCAPE '!') \
          ORDER BY n.root_id ASC, n.sort_order ASC, n.id ASC \
          LIMIT {}",
         limit.clamp(1, 200)
     ))?;
-    let nodes = stmt
-        .query_map(params![pattern], row_to_node)?
+    let hits = stmt
+        .query_map(params![pattern], |row| {
+            let node = row_to_node(row)?;
+            let project_name: Option<String> = row.get(9)?;
+            Ok((node, project_name))
+        })?
         .collect::<Result<Vec<_>, _>>()?;
     drop(stmt);
+    if hits.is_empty() {
+        return Ok(Vec::new());
+    }
 
-    let mut out = Vec::with_capacity(nodes.len());
-    for node in nodes {
-        let path = ancestors(conn, &node)?;
+    // 一条递归查询取齐所有命中的祖先链：逐条向上查是 N+1，且逐级的失败被丢掉时路径只会
+    // 静默变短。`depth` 从直接父节点起算，`ORDER BY depth DESC` 即自上而下。
+    let placeholders = (2..hits.len() + 2)
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut chain_stmt = conn.prepare(&format!(
+        "WITH RECURSIVE chain(node_id, ancestor_id, depth) AS ( \
+             SELECT n.id, n.parent_id, 0 FROM nodes n WHERE n.id IN ({placeholders}) \
+             UNION ALL \
+             SELECT c.node_id, p.parent_id, c.depth + 1 FROM chain c \
+               JOIN nodes p ON p.id = c.ancestor_id \
+              WHERE c.depth + 1 < {MAX_ANCESTOR_DEPTH} \
+         ) \
+         SELECT c.node_id, a.name FROM chain c JOIN nodes a ON a.id = c.ancestor_id \
+         ORDER BY c.node_id ASC, c.depth DESC"
+    ))?;
+    let mut binds: Vec<rusqlite::types::Value> = Vec::with_capacity(hits.len() + 1);
+    binds.push(pattern.into());
+    for (node, _) in &hits {
+        binds.push(node.id.clone().into());
+    }
+    let mut chains: HashMap<String, Vec<String>> = HashMap::new();
+    let rows = chain_stmt.query_map(rusqlite::params_from_iter(binds.iter()), |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (node_id, name) = row?;
+        chains.entry(node_id).or_default().push(name);
+    }
+    drop(chain_stmt);
+
+    let mut out = Vec::with_capacity(hits.len());
+    for (node, project_name) in hits {
+        let mut path = Vec::with_capacity(1);
+        if let Some(name) = project_name {
+            path.push(name);
+        }
+        path.extend(chains.remove(&node.id).unwrap_or_default());
         out.push(SearchHit { node, path });
     }
     Ok(out)
-}
-
-/// 一个节点的祖先名字，自上而下：先是项目名，再是模块与集合的名字。上溯有深度上限：数据里
-/// 的环会让无上限的循环永远转下去。
-fn ancestors(conn: &mut Connection, node: &ResourceNode) -> Result<Vec<String>, AppError> {
-    const MAX_DEPTH: usize = 64;
-
-    let mut names: Vec<String> = Vec::new();
-    let project_name: Option<String> = conn
-        .query_row(
-            "SELECT name FROM projects WHERE id = ?1",
-            params![node.root_id],
-            |r| r.get(0),
-        )
-        .ok();
-    if let Some(name) = project_name {
-        names.push(name);
-    }
-
-    let mut chain: Vec<String> = Vec::new();
-    let mut parent_id = node.parent_id.clone();
-    let mut depth = 0;
-    while let Some(id) = parent_id {
-        depth += 1;
-        if depth > MAX_DEPTH {
-            break;
-        }
-        let parent: Option<(String, Option<String>)> = conn
-            .query_row(
-                "SELECT id, parent_id FROM nodes WHERE id = ?1",
-                params![id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .ok();
-        let Some((id, next_parent)) = parent else {
-            break;
-        };
-        let name: Option<String> = conn
-            .query_row("SELECT name FROM nodes WHERE id = ?1", params![id], |r| {
-                r.get(0)
-            })
-            .ok();
-        if let Some(name) = name {
-            chain.push(name);
-        }
-        parent_id = next_parent;
-    }
-    chain.reverse();
-    names.extend(chain);
-    Ok(names)
 }
 
 pub(crate) fn row_to_node(row: &Row<'_>) -> Result<ResourceNode, rusqlite::Error> {

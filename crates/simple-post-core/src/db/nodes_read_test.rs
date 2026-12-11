@@ -521,3 +521,55 @@ fn seed_collection_order_case(pool: &db::DbPool, case: &CollectionOrderCase) {
         pending = rest;
     }
 }
+
+#[test]
+fn search_scoped_filters_by_project_and_kind() {
+    // 两个项目各有同名节点：不带过滤时两边的都在，带上 root_id 或 kind 时只留对应的那批。
+    let (pool, _dir) = fresh_pool();
+    put(&pool, &module("p1", "m1", 0), None);
+    put(&pool, &module("p2", "m2", 0), None);
+    // 节点 id 全库唯一，故同名不同 id：搜的是 `name`。
+    let mut first = collection("p1", "c1", "m1", 0);
+    first.name = "shared".into();
+    put(&pool, &first, None);
+    let mut second = collection("p2", "c2", "m2", 0);
+    second.name = "shared".into();
+    put(&pool, &second, None);
+
+    let all = db::with_conn(&pool, |c| search(c, "shared")).unwrap();
+    assert_eq!(all.len(), 2, "两个项目里的同名节点都命中：{all:?}");
+    assert_eq!(all[0].root_id, "p1", "顺序仍按 root_id 升序");
+    assert_eq!(all[1].root_id, "p2");
+
+    let only_p2 = db::with_conn(&pool, |c| search_scoped(c, "shared", Some("p2"), None)).unwrap();
+    let ids: Vec<&str> = only_p2.iter().map(|n| n.id.as_str()).collect();
+    assert_eq!(ids, vec!["c2"]);
+    assert_eq!(only_p2[0].root_id, "p2");
+
+    let only_modules = db::with_conn(&pool, |c| {
+        search_scoped(c, "shared", None, Some(ResourceNodeType::Module))
+    })
+    .unwrap();
+    assert!(only_modules.is_empty(), "命中里没有模块：{only_modules:?}");
+
+    let only_collections = db::with_conn(&pool, |c| {
+        search_scoped(c, "shared", None, Some(ResourceNodeType::Collection))
+    })
+    .unwrap();
+    assert_eq!(only_collections.len(), 2);
+}
+
+#[test]
+fn search_paths_returns_every_ancestor_top_down() {
+    // 路径是「项目 / 模块 / 集合…」：一次递归查询取齐祖先链，顺序自上而下。
+    let (pool, _dir) = fresh_pool();
+    put(&pool, &module("p1", "m1", 0), None);
+    put(&pool, &collection("p1", "c1", "m1", 0), None);
+    put(&pool, &collection("p1", "c2", "c1", 0), None);
+    let (e, d) = endpoint("p1", "e1", "c2", 0);
+    put(&pool, &e, Some(&d));
+
+    let hits = db::with_conn(&pool, |c| search_paths(c, "e1", 10)).unwrap();
+    assert_eq!(hits.len(), 1, "{hits:?}");
+    assert_eq!(hits[0].path, vec!["First", "m1", "c1", "c2"]);
+}

@@ -30,7 +30,8 @@ mod write;
 pub use defaults::{get_defaults, list_defaults_by_root, set_defaults};
 pub use read::{
     get, list_all, list_by_root, list_by_root_and_type, list_children, module_id_of,
-    ordered_subtree_endpoints, root_id_of, search, search_paths, subtree_ids, type_of, SearchHit,
+    ordered_subtree_endpoints, root_id_of, search, search_paths, search_scoped, subtree_ids,
+    type_of, SearchHit,
 };
 pub use tree::{move_many, move_to_root};
 pub use write::{create, delete, duplicate, reparent, update};

@@ -526,3 +526,56 @@ fn a_second_opener_sees_a_store_it_can_still_migrate() {
         "残留表应当被清除"
     );
 }
+
+#[test]
+fn a_startup_that_loses_the_add_column_race_still_migrates() {
+    // GUI、守护进程与 `serve-web` 可能同时打开同一个库。两者都判定「缺这一列」时，
+    // 判定与 ALTER 之间没有事务，后到的那条会报 `duplicate column name` 并让启动失败。
+    // 这里把那个交错固定下来：另一个连接先拿写锁，补上列后才提交；本进程的补列事务
+    // 必须排在它后面、重查时看见那一列。
+    let dir = temp_dir("add-column-race");
+    let pool = init(&dir).expect("init");
+    with_tx(&pool, |c| {
+        c.execute_batch("ALTER TABLE nodes DROP COLUMN auth_inherit_disabled")
+            .map_err(AppError::Sqlite)
+    })
+    .expect("drop the column so this startup has work to do");
+    drop(pool);
+
+    let db_path = dir.join("store.db");
+    let other = Connection::open(&db_path).expect("open the other startup");
+    other
+        .busy_timeout(std::time::Duration::from_secs(3))
+        .expect("busy timeout");
+    other.execute_batch("BEGIN IMMEDIATE").expect("begin");
+
+    let startup_path = db_path.clone();
+    let startup = std::thread::spawn(move || {
+        let mut conn = Connection::open(&startup_path).expect("open");
+        conn.busy_timeout(std::time::Duration::from_secs(3))
+            .expect("busy timeout");
+        migrate(&mut conn)
+    });
+    // 让本进程走到判定之后：此刻列还缺着，写锁在另一个连接手里。
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    other
+        .execute_batch(
+            "ALTER TABLE nodes ADD COLUMN auth_inherit_disabled INTEGER NOT NULL DEFAULT 0",
+        )
+        .expect("the other startup adds it first");
+    other.execute_batch("COMMIT").expect("commit");
+
+    startup
+        .join()
+        .expect("join")
+        .expect("the late startup must not fail on a column someone else added");
+
+    assert_eq!(
+        column_count(
+            &init(&dir).expect("reopen"),
+            "nodes",
+            "auth_inherit_disabled"
+        ),
+        1
+    );
+}

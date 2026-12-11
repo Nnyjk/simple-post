@@ -282,3 +282,51 @@ fn multi_select_keeps_caller_order() {
     let ids: Vec<&str> = children.iter().map(|n| n.id.as_str()).collect();
     assert_eq!(ids, vec!["c", "a", "b"], "the caller's pick order wins");
 }
+
+#[test]
+fn a_top_level_move_rejects_nodes_from_two_projects() {
+    // 顶层没有新父可读 `root_id`，故它只能取自被移动者。混着两个项目时取第一个会把
+    // 另一个项目的模块连同整棵子树静默搬到第一个项目下——用户看到的是「另一个项目少了
+    // 东西」，而这次移动本该被拒绝。
+    let (pool, _dir) = fresh_pool();
+    put(&pool, &module("p1", "m1", 0), None);
+    put(&pool, &module("p2", "m2", 0), None);
+
+    let err = db::with_tx(&pool, |c| {
+        move_many(c, &["m1".to_string(), "m2".to_string()], None, 0)
+    })
+    .unwrap_err();
+    assert!(matches!(err, AppError::Validation(_)), "got {err:?}");
+
+    assert_eq!(
+        db::with_conn(&pool, |c| root_id_of(c, "m2")).unwrap(),
+        "p2",
+        "被拒绝的移动不能改动任何节点"
+    );
+}
+
+#[test]
+fn a_top_level_move_within_one_project_reorders_it() {
+    let (pool, _dir) = fresh_pool();
+    put(&pool, &module("p1", "m1", 0), None);
+    put(&pool, &module("p1", "m2", 1), None);
+    put(&pool, &module("p1", "m3", 2), None);
+
+    db::with_tx(&pool, |c| {
+        move_many(c, &["m3".to_string(), "m1".to_string()], None, 0)
+    })
+    .unwrap();
+
+    let order: Vec<String> = top_level(&pool, "p1")
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect();
+    assert_eq!(order, vec!["m3", "m1", "m2"]);
+    for id in ["m1", "m3"] {
+        assert_eq!(
+            db::with_conn(&pool, |c| root_id_of(c, id)).unwrap(),
+            "p1",
+            "{id} 留在原项目"
+        );
+    }
+}

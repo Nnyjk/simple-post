@@ -48,6 +48,9 @@ pub fn move_many(
     // 2. 类型矩阵。模块没有节点父，故 `None` 是它唯一合法的落点；其余需要一个类型接受它的父。
     let new_root_id = match new_parent_id {
         None => {
+            // 顶层没有新父可读 `root_id`，新根只能取自被移动者本身。它们必须同属一个项目：
+            // 混着两个项目时谁都不是正当的新根，取第一个会把另一项目的整棵子树静默搬过来。
+            let root = movers[0].root_id.clone();
             for m in &movers {
                 if !m.kind.may_sit_at_project_top() {
                     return Err(AppError::Validation(format!(
@@ -57,8 +60,15 @@ pub fn move_many(
                         m.kind.as_str()
                     )));
                 }
+                if m.root_id != root {
+                    return Err(AppError::Validation(format!(
+                        "a top-level move must stay within one project; \
+                         node {} belongs to project {} but node {} belongs to {}",
+                        movers[0].id, root, m.id, m.root_id
+                    )));
+                }
             }
-            movers[0].root_id.clone()
+            root
         }
         Some(parent) => {
             let parent_node = get(conn, parent)?;
