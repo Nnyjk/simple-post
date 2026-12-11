@@ -352,6 +352,46 @@ describe('crud-slice: 变量写的回滚只碰自己那个 key', () => {
     );
   });
 
+  it('同一个 key 两次写都失败时，回到服务端确认过的值', async () => {
+    const original = makeEnvironment({ variables: { token: 'old' } });
+    const harness = makeCrudHarness({}, [original]);
+    const releases = new Map<string, () => void>();
+    const gates = new Map<string, Promise<void>>();
+    for (const v of ['first', 'second']) {
+      gates.set(
+        v,
+        new Promise<void>((resolve) => {
+          releases.set(v, resolve);
+        }),
+      );
+    }
+    installIpcMock(async (_cmd, args) => {
+      const { value } = args as { value: string };
+      await gates.get(value);
+      throw new Error(`${value} failed`);
+    });
+
+    const first = harness.slice.setEnvironmentVar('env-1', 'token', 'first');
+    const second = harness.slice.setEnvironmentVar('env-1', 'token', 'second');
+    assert.equal(harness.bag.environments[0].variables.token, 'second', '界面显示最后一条乐观值');
+
+    releases.get('second')!();
+    await second;
+    assert.equal(
+      harness.bag.environments[0].variables.token,
+      'first',
+      '第二条失败后回到仍在飞的第一条的乐观值',
+    );
+
+    releases.get('first')!();
+    await first;
+    assert.equal(
+      harness.bag.environments[0].variables.token,
+      'old',
+      '两条都失败后回到服务端确认过的值，不留在从未落库的取值上',
+    );
+  });
+
   it('停用慢写失败时，另一个变量刚写成功的开关也保留', async () => {
     const original = makeEnvironment({ variables: { slow: 'a', fast: 'b' } });
     const harness = makeCrudHarness({}, [original]);
