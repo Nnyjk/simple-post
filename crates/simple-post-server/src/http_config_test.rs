@@ -77,13 +77,46 @@ fn a_web_password_is_the_bearer_even_on_loopback() {
 #[test]
 fn the_fingerprint_bumps_with_the_remote_bearer_contract() {
     // v1 的 daemon 可能在没有口令的情况下监听 LAN；版本进位保证升级后它被重启而不是被收养。
-    assert!(config_fingerprint(&McpHttpConfig::default()).contains("\"v\":2"));
+    assert!(config_fingerprint(&McpHttpConfig::default(), BearerSource::None).contains("\"v\":3"));
+}
+
+#[test]
+fn the_bearer_source_is_part_of_the_fingerprint() {
+    // 同一份监听配置、不同来源的口令不是同一个 daemon：收养它就会把「它不认的 bearer」
+    // 写进接入片段（桌面端与 serve-web 共用数据目录时的真实场景）。
+    let cfg = McpHttpConfig::default();
+    assert_ne!(
+        config_fingerprint(&cfg, BearerSource::None),
+        config_fingerprint(&cfg, BearerSource::Password)
+    );
+    assert_ne!(
+        config_fingerprint(&cfg, BearerSource::Password),
+        config_fingerprint(&cfg, BearerSource::RemoteToken)
+    );
+}
+
+#[test]
+fn a_daemon_started_with_another_password_is_restarted_not_adopted() {
+    let cfg = McpHttpConfig::default();
+    let entry = live_entry(
+        33143,
+        Some(config_fingerprint(&cfg, BearerSource::Password)),
+    );
+    assert!(requires_restart(
+        &cfg,
+        &cfg,
+        Some(entry),
+        BearerSource::RemoteToken
+    ));
 }
 
 #[test]
 fn the_same_configuration_always_produces_the_same_fingerprint() {
     let cfg = McpHttpConfig::default();
-    assert_eq!(config_fingerprint(&cfg), config_fingerprint(&cfg));
+    assert_eq!(
+        config_fingerprint(&cfg, BearerSource::None),
+        config_fingerprint(&cfg, BearerSource::None)
+    );
 }
 
 #[test]
@@ -93,7 +126,10 @@ fn a_different_mount_path_produces_a_different_fingerprint() {
         path: "/ai/mcp".into(),
         ..McpHttpConfig::default()
     };
-    assert_ne!(config_fingerprint(&base), config_fingerprint(&other));
+    assert_ne!(
+        config_fingerprint(&base, BearerSource::None),
+        config_fingerprint(&other, BearerSource::None)
+    );
 }
 
 #[test]
@@ -104,15 +140,18 @@ fn a_different_allowlist_produces_a_different_fingerprint() {
         allowed_hosts: vec!["studio.local".into()],
         ..McpHttpConfig::default()
     };
-    assert_ne!(config_fingerprint(&base), config_fingerprint(&other_hosts));
+    assert_ne!(
+        config_fingerprint(&base, BearerSource::None),
+        config_fingerprint(&other_hosts, BearerSource::None)
+    );
 
     let other_origins = McpHttpConfig {
         allowed_origins: vec!["https://claude.ai".into()],
         ..McpHttpConfig::default()
     };
     assert_ne!(
-        config_fingerprint(&base),
-        config_fingerprint(&other_origins)
+        config_fingerprint(&base, BearerSource::None),
+        config_fingerprint(&other_origins, BearerSource::None)
     );
 }
 
@@ -127,7 +166,10 @@ fn the_order_of_the_allowlists_does_not_change_the_fingerprint() {
         allowed_hosts: vec!["b.local".into(), "a.local".into()],
         ..McpHttpConfig::default()
     };
-    assert_eq!(config_fingerprint(&a), config_fingerprint(&b));
+    assert_eq!(
+        config_fingerprint(&a, BearerSource::None),
+        config_fingerprint(&b, BearerSource::None)
+    );
 }
 
 /// 端口参与指纹。
@@ -141,7 +183,10 @@ fn the_listener_port_takes_part_in_the_fingerprint() {
         port: 8765,
         ..McpHttpConfig::default()
     };
-    assert_ne!(config_fingerprint(&a), config_fingerprint(&b));
+    assert_ne!(
+        config_fingerprint(&a, BearerSource::None),
+        config_fingerprint(&b, BearerSource::None)
+    );
 }
 
 #[test]
@@ -151,7 +196,10 @@ fn the_bind_address_takes_part_in_the_fingerprint() {
         host: "0.0.0.0".into(),
         ..McpHttpConfig::default()
     };
-    assert_ne!(config_fingerprint(&a), config_fingerprint(&b));
+    assert_ne!(
+        config_fingerprint(&a, BearerSource::None),
+        config_fingerprint(&b, BearerSource::None)
+    );
 }
 
 // -------------------------------------------------------------------------
@@ -179,7 +227,7 @@ fn live_entry(port: u16, fingerprint: Option<String>) -> crate::port_registry::P
 fn no_record_at_all_asks_for_a_restart() {
     // 判断不了的方向是重启。
     let cfg = McpHttpConfig::default();
-    assert!(requires_restart(&cfg, &cfg, None));
+    assert!(requires_restart(&cfg, &cfg, None, BearerSource::None));
 }
 
 #[test]
@@ -195,16 +243,26 @@ fn a_dead_record_asks_for_no_restart() {
             data_dir: "C:/tmp".into(),
             version: "test".into(),
         },
-        config_fingerprint: Some(config_fingerprint(&cfg)),
+        config_fingerprint: Some(config_fingerprint(&cfg, BearerSource::None)),
     };
-    assert!(!requires_restart(&cfg, &cfg, Some(entry)));
+    assert!(!requires_restart(
+        &cfg,
+        &cfg,
+        Some(entry),
+        BearerSource::None
+    ));
 }
 
 #[test]
 fn a_matching_fingerprint_asks_for_no_restart() {
     let cfg = McpHttpConfig::default();
-    let entry = live_entry(33143, Some(config_fingerprint(&cfg)));
-    assert!(!requires_restart(&cfg, &cfg, Some(entry)));
+    let entry = live_entry(33143, Some(config_fingerprint(&cfg, BearerSource::None)));
+    assert!(!requires_restart(
+        &cfg,
+        &cfg,
+        Some(entry),
+        BearerSource::None
+    ));
 }
 
 /// 改端口要重启：端口就是对外暴露的地址，端口变了 daemon 就不是在服务同一份配置。
@@ -215,8 +273,16 @@ fn a_port_change_asks_for_a_restart() {
         port: 54174,
         ..McpHttpConfig::default()
     };
-    let entry = live_entry(33143, Some(config_fingerprint(&previous)));
-    assert!(requires_restart(&new, &previous, Some(entry)));
+    let entry = live_entry(
+        33143,
+        Some(config_fingerprint(&previous, BearerSource::None)),
+    );
+    assert!(requires_restart(
+        &new,
+        &previous,
+        Some(entry),
+        BearerSource::None
+    ));
 }
 
 /// 旧记录里没有指纹时，配置里写死的端口必须与 daemon 实际在听的那个一致。
@@ -230,12 +296,14 @@ fn a_configured_port_must_match_the_port_the_daemon_listens_on() {
     assert!(requires_restart(
         &new,
         &previous,
-        Some(live_entry(33143, None))
+        Some(live_entry(33143, None)),
+        BearerSource::None
     ));
     assert!(!requires_restart(
         &new,
         &previous,
-        Some(live_entry(54174, None))
+        Some(live_entry(54174, None)),
+        BearerSource::None
     ));
 }
 
@@ -247,7 +315,8 @@ fn an_os_assigned_port_is_never_compared_with_the_recorded_one() {
     assert!(!requires_restart(
         &new,
         &previous,
-        Some(live_entry(33143, None))
+        Some(live_entry(33143, None)),
+        BearerSource::None
     ));
 }
 
@@ -258,8 +327,16 @@ fn the_bind_address_change_asks_for_a_restart() {
         host: "0.0.0.0".into(),
         ..McpHttpConfig::default()
     };
-    let entry = live_entry(33143, Some(config_fingerprint(&previous)));
-    assert!(requires_restart(&new, &previous, Some(entry)));
+    let entry = live_entry(
+        33143,
+        Some(config_fingerprint(&previous, BearerSource::None)),
+    );
+    assert!(requires_restart(
+        &new,
+        &previous,
+        Some(entry),
+        BearerSource::None
+    ));
 }
 
 #[test]
@@ -271,8 +348,16 @@ fn a_remote_access_change_asks_for_a_restart() {
         allowed_origins: vec!["*".into()],
         ..McpHttpConfig::default()
     };
-    let entry = live_entry(33143, Some(config_fingerprint(&previous)));
-    assert!(requires_restart(&new, &previous, Some(entry)));
+    let entry = live_entry(
+        33143,
+        Some(config_fingerprint(&previous, BearerSource::None)),
+    );
+    assert!(requires_restart(
+        &new,
+        &previous,
+        Some(entry),
+        BearerSource::None
+    ));
 }
 
 #[test]
@@ -282,8 +367,16 @@ fn a_mount_path_change_asks_for_a_restart() {
         path: "/ai/mcp".into(),
         ..McpHttpConfig::default()
     };
-    let entry = live_entry(33143, Some(config_fingerprint(&previous)));
-    assert!(requires_restart(&new, &previous, Some(entry)));
+    let entry = live_entry(
+        33143,
+        Some(config_fingerprint(&previous, BearerSource::None)),
+    );
+    assert!(requires_restart(
+        &new,
+        &previous,
+        Some(entry),
+        BearerSource::None
+    ));
 }
 
 #[test]
@@ -302,6 +395,7 @@ fn the_order_of_the_allowlists_does_not_ask_for_a_restart() {
     assert!(!requires_restart(
         &new,
         &previous,
-        Some(live_entry(33143, None))
+        Some(live_entry(33143, None)),
+        BearerSource::None
     ));
 }

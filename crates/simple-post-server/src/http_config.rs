@@ -46,6 +46,34 @@ pub struct McpHttpConfigView {
     pub bearer: Option<String>,
 }
 
+/// 守护进程这道闸由谁提供。它进配置指纹：监听配置相同、鉴权来源不同的 daemon 不是
+/// 「同一个东西」，收养它会让设置页给出一个它不认的口令（桌面端与 `serve-web` 共用数据目录
+/// 时就会这样）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BearerSource {
+    /// 不回环之外的客户端，闸关闭。
+    None,
+    /// `serve-web --password` 给的口令。
+    Password,
+    /// `allowRemote` 打开后生成并持久化的令牌。
+    RemoteToken,
+}
+
+impl BearerSource {
+    /// 与 [`daemon_bearer`] 同一套优先级：给出口令就是口令，否则 `allowRemote` 打开就是
+    /// 持久化令牌。
+    pub fn of(config: &McpHttpConfig, password: Option<&str>) -> Self {
+        if trimmed_password(password).is_some() {
+            Self::Password
+        } else if config.allow_remote {
+            Self::RemoteToken
+        } else {
+            Self::None
+        }
+    }
+}
+
 /// 非空口令；空白串按「没有」处理，与守护进程解析环境变量时一致。
 fn trimmed_password(password: Option<&str>) -> Option<String> {
     password
@@ -112,7 +140,8 @@ pub fn write_http_config(
 ) -> Result<McpHttpConfigDto, AppError> {
     config.validate()?;
     let previous = read_http_config(pool)?;
-    let requires_restart = requires_restart(&config, &previous, port_registry::read_entry());
+    let auth = BearerSource::of(&config, password);
+    let requires_restart = requires_restart(&config, &previous, port_registry::read_entry(), auth);
     crate::db::with_tx(pool, |c| {
         crate::db::preferences::set_mcp_http_config(c, &config)
     })?;
@@ -149,6 +178,7 @@ fn requires_restart(
     new: &McpHttpConfig,
     previous: &McpHttpConfig,
     record: Option<PortEntry>,
+    auth: BearerSource,
 ) -> bool {
     let Some(record) = record else {
         return true;
@@ -158,7 +188,7 @@ fn requires_restart(
     }
     // 记录里有指纹时，它说的就是这个 daemon 实际在服务什么：直接比指纹。
     if let Some(recorded) = record.config_fingerprint.as_deref() {
-        return config_fingerprint(new) != recorded;
+        return config_fingerprint(new, auth) != recorded;
     }
     new.host != record.record.bind
         || new.path != previous.path
@@ -181,15 +211,16 @@ fn requires_restart(
 /// 顺序不改变行为。
 /// 指纹是规范化后的 JSON 文本，不是摘要：这个 crate 里没有可用的哈希依赖，而这个形态写在
 /// 端口文件里还能直接读懂。比较它即比较两份配置。
-pub fn config_fingerprint(config: &McpHttpConfig) -> String {
+pub fn config_fingerprint(config: &McpHttpConfig, auth: BearerSource) -> String {
     let canonical = serde_json::json!({
-        // v2：远程访问改为强制 bearer。v1 的 daemon 可能在没有口令的情况下监听 LAN，
-        // 版本进位让它在下一次启动时被重启，而不是被收养。
-        "v": 2,
+        // v3：鉴权来源进指纹。v2 的指纹只描述监听配置，于是 `serve-web --password` 起的
+        // daemon 会被桌面端当成「同一份配置」收养，而它要的口令桌面端并不知道。
+        "v": 3,
         "host": config.host.trim(),
         "port": config.port,
         "path": config.normalized_path(),
         "allow_remote": config.allow_remote,
+        "auth": auth,
         "allowed_hosts": sorted_copy(&config.allowed_hosts),
         "allowed_origins": sorted_copy(&config.allowed_origins),
     });

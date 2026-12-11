@@ -230,7 +230,10 @@ impl McpDaemonHandle {
         // daemon 实际绑在 `0.0.0.0`，`requires_restart` 会在每次保存时都回答
         // 「需要重启」。
         let http_config = self.http_config();
-        let wanted_fingerprint = crate::http_config::config_fingerprint(&http_config);
+        // 鉴权来源也进指纹：监听配置相同但口令来源不同的 daemon 不能收养——否则设置页
+        // 给出的 bearer 是它不认的那一个，复制出去的客户端每次都 401。
+        let auth = crate::http_config::BearerSource::of(&http_config, self.password.as_deref());
+        let wanted_fingerprint = crate::http_config::config_fingerprint(&http_config, auth);
 
         // 远程访问必须有口令：Web 形态用 `--password`，桌面形态用持久化的远程令牌。
         // 没有口令的 `allowRemote` 会让 LAN 上任何人直接调 MCP 工具（闸不存在），故这里
