@@ -63,27 +63,29 @@ pub async fn import_preview(
 
     // 去重账本只灌**已落库**的行：预览要回答的是「这些条目项目里已经有了吗」，而这个答案必须与
     // 真正落库时用的是同一本账。用 `contains`（不记账），否则这份预览会替落库先把账记上一遍。
-    // 「这个项目能不能接住这份文档」是同一批只读，搭同一次连接走完。
-    let (duplicates, plan) = db::with_conn(pool, |conn| {
-        let existing = db::endpoint_details::list_by_root(conn, &opts.project_id)?;
+    // 「这个项目能不能接住这份文档」是同一批只读，搭同一次连接走完。整段读取搬去阻塞线程，
+    // 交换树随闭包进出，不复制。
+    let exchange = parsed.exchange;
+    let project_id = opts.project_id.clone();
+    let (duplicates, plan, exchange) = crate::db_async::with_conn(pool, move |conn| {
+        let existing = db::endpoint_details::list_by_root(conn, &project_id)?;
         let mut set = FingerprintSet::new();
         set.absorb_details(existing.iter());
-        let dup = mark_duplicates(&parsed.exchange, &set);
-        Ok((
-            dup,
-            plan_base_url(conn, &opts.project_id, &parsed.exchange)?,
-        ))
-    })?;
+        let dup = mark_duplicates(&exchange, &set);
+        let plan = plan_base_url(conn, &project_id, &exchange)?;
+        Ok((dup, plan, exchange))
+    })
+    .await?;
 
-    let groups = project_modules(&parsed.exchange.modules, &duplicates, &parsed.exchange);
+    let groups = project_modules(&exchange.modules, &duplicates, &exchange);
     let counts = TransferCounts {
         groups: count_groups(&groups),
-        endpoints: parsed.exchange.endpoint_count(),
+        endpoints: exchange.endpoint_count(),
         duplicates: duplicates.len(),
     };
 
     // 多个地址的理由在预览里就得说，否则用户勾完才发现地址没落进任何一格。
-    let mut diagnostics = parsed.exchange.diagnostics.clone();
+    let mut diagnostics = exchange.diagnostics.clone();
     if let Some(d) = plan.multiple_diagnostic() {
         diagnostics.push(d);
     }
@@ -91,8 +93,8 @@ pub async fn import_preview(
     Ok(ImportPreviewDto {
         format: format.as_str().to_string(),
         format_label: format.label().to_string(),
-        title: non_empty(parsed.exchange.project_name.clone())
-            .or_else(|| parsed.exchange.project_description.clone()),
+        title: non_empty(exchange.project_name.clone())
+            .or_else(|| exchange.project_description.clone()),
         source_name: source.name,
         groups,
         counts,
@@ -271,6 +273,12 @@ async fn resolve_content(
         return Err(AppError::Validation("请给一个文件或一个文档链接".into()));
     };
 
+    // `global_default` 会 checkout 连接读偏好表、还可能读 PEM 文件：这里在阻塞线程上取，
+    // 不占 Tokio worker。
+    let tls = {
+        let pool = DbPool::clone(pool);
+        crate::db_async::run(move || Ok(simple_post_core::tls::global_default(&pool))).await?
+    };
     // `execute_with_policy` 返回的是 `HttpResult` 而不是 `Result`：传输层失败被塞进
     // `HttpResult.error`，故这里不能 `?`，得先自己判 `ok`。
     let result = http_executor::execute_with_policy(
@@ -283,7 +291,7 @@ async fn resolve_content(
             timeout_ms: 30_000,
             follow_redirects: true,
             max_response_size_kb: FETCH_MAX_KB,
-            tls: simple_post_core::tls::global_default(pool),
+            tls,
         },
         OutboundPolicy::from_env(),
     )

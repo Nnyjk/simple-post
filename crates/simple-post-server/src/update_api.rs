@@ -114,7 +114,17 @@ impl ApplyError {
 pub async fn check(pool: &DbPool, force: bool) -> UpdateCheck {
     let result = simple_post_core::update::check(force).await;
     if result.error.is_none() {
-        record_last_checked_at(pool, &result.checked_at);
+        let pool = DbPool::clone(pool);
+        let checked_at = result.checked_at.clone();
+        // 写偏好是阻塞的，挪下 Tokio worker；写失败只在 helper 内留一行诊断。
+        if let Err(error) = crate::db_async::run(move || {
+            record_last_checked_at(&pool, &checked_at);
+            Ok(())
+        })
+        .await
+        {
+            eprintln!("[update_api] 保存上次检查时刻的任务失败: {error:?}");
+        }
     }
     result
 }

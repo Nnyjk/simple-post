@@ -20,6 +20,7 @@ use std::sync::Arc;
 use axum::{extract::State, Json};
 use serde_json::Value;
 
+use crate::db_async;
 use crate::error::AppError;
 use crate::spec_api::SpecUpsertResult;
 
@@ -42,8 +43,10 @@ pub(crate) async fn spec_upsert(
         )))
     })?;
 
-    let result: SpecUpsertResult =
-        crate::spec_api::upsert(&s.pool, &spec).map_err(map_app_error)?;
+    let pool = s.pool.clone();
+    let result: SpecUpsertResult = db_async::run(move || crate::spec_api::upsert(&pool, &spec))
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&result).unwrap_or(Value::Null)))
 }
 

@@ -14,6 +14,7 @@ use axum::{
 use serde_json::Value;
 
 use crate::db;
+use crate::db_async;
 use crate::domain::NodeScriptsPatch;
 
 use super::super::{map_app_error, HttpErrorResponse, WebState};
@@ -23,8 +24,9 @@ pub(crate) async fn node_scripts_get(
     State(s): State<Arc<WebState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let scripts =
-        db::with_conn(&s.pool, |c| db::node_scripts::get(c, &id)).map_err(map_app_error)?;
+    let scripts = db_async::with_conn(&s.pool, move |c| db::node_scripts::get(c, &id))
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&scripts).unwrap_or(Value::Null)))
 }
 
@@ -34,8 +36,11 @@ pub(crate) async fn node_scripts_patch(
     Path(id): Path<String>,
     Json(patch): Json<NodeScriptsPatch>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let scripts = db::with_tx(&s.pool, |c| db::node_scripts::set(c, &id, patch.clone()))
-        .map_err(map_app_error)?;
+    let scripts = db_async::with_tx(&s.pool, move |c| {
+        db::node_scripts::set(c, &id, patch.clone())
+    })
+    .await
+    .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&scripts).unwrap_or(Value::Null)))
 }
 

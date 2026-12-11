@@ -6,6 +6,7 @@ use std::sync::Arc;
 use axum::extract::State;
 use axum::Json;
 
+use crate::db_async;
 use crate::dto::{
     ExportDocumentDto, ExportDocumentOpts, ExportPreviewDto, ExportPreviewOpts, ImportCommitDto,
     ImportCommitOpts, ImportPreviewDto, ImportPreviewOpts,
@@ -29,7 +30,10 @@ pub async fn interchange_import_commit(
     State(state): State<Arc<WebState>>,
     Json(opts): Json<ImportCommitOpts>,
 ) -> Result<Json<ImportCommitDto>, HttpErrorResponse> {
-    let out = interchange_api::import_commit(&state.pool, &opts).map_err(map_app_error)?;
+    let pool = state.pool.clone();
+    let out = db_async::run(move || interchange_api::import_commit(&pool, &opts))
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(out))
 }
 
@@ -41,7 +45,10 @@ pub async fn interchange_export_preview(
     State(state): State<Arc<WebState>>,
     Json(opts): Json<ExportPreviewOpts>,
 ) -> Result<Json<ExportPreviewDto>, HttpErrorResponse> {
-    let out = interchange_api::export_preview(&state.pool, &opts).map_err(map_app_error)?;
+    let pool = state.pool.clone();
+    let out = db_async::run(move || interchange_api::export_preview(&pool, &opts))
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(out))
 }
 
@@ -50,7 +57,10 @@ pub async fn interchange_export_document(
     State(state): State<Arc<WebState>>,
     Json(opts): Json<ExportDocumentOpts>,
 ) -> Result<Json<ExportDocumentDto>, HttpErrorResponse> {
-    let out = interchange_api::export_document(&state.pool, &opts).map_err(map_app_error)?;
+    let pool = state.pool.clone();
+    let out = db_async::run(move || interchange_api::export_document(&pool, &opts))
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(out))
 }
 

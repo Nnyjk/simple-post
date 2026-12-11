@@ -4,6 +4,7 @@ use axum::{extract::State, http::StatusCode, Json};
 use serde_json::Value;
 
 use crate::db;
+use crate::db_async;
 
 use super::super::{map_app_error, HttpErrorResponse, WebState};
 
@@ -12,7 +13,9 @@ use super::super::dto::PreferencesPutBody;
 pub(crate) async fn preferences_get(
     State(s): State<Arc<WebState>>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let pairs = db::with_conn(&s.pool, db::preferences::list_all).map_err(map_app_error)?;
+    let pairs = db_async::with_conn(&s.pool, db::preferences::list_all)
+        .await
+        .map_err(map_app_error)?;
     let mut out = serde_json::Map::new();
     for (k, v) in pairs {
         // 试着按 JSON 解析，失败则当字符串。与 Tauri 命令的 `serde_json::Value` 往返一致，
@@ -33,8 +36,11 @@ pub(crate) async fn preferences_put(
     // `true`）：读取端 `get::<Option<bool>>` 解析它失败，错误又被
     // `serve()` 里的 `unwrap_or(false)` 吞掉，于是 `mcp.auto_start` 永远读成
     // false——Web 形态下的「自动启动」开关写进去也等于没写。
-    db::with_tx(&s.pool, |c| db::preferences::set(c, &body.key, &body.value))
-        .map_err(map_app_error)?;
+    db_async::with_tx(&s.pool, move |c| {
+        db::preferences::set(c, &body.key, &body.value)
+    })
+    .await
+    .map_err(map_app_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

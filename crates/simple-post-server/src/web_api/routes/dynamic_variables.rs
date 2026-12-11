@@ -17,6 +17,7 @@ use axum::{
 };
 use serde_json::Value;
 
+use crate::db_async;
 use crate::domain::DynamicVariablePatch;
 
 use super::super::dto::{
@@ -37,13 +38,16 @@ pub(crate) async fn dynamic_variables_list(
     State(s): State<Arc<WebState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let project_id = params.get("projectId").filter(|id| !id.is_empty());
-    let environment_id = params.get("environmentId").filter(|id| !id.is_empty());
-    let rows = crate::dynamic_api::list(
-        &s.pool,
-        project_id.map(String::as_str),
-        environment_id.map(String::as_str),
-    )
+    let project_id = params.get("projectId").filter(|id| !id.is_empty()).cloned();
+    let environment_id = params
+        .get("environmentId")
+        .filter(|id| !id.is_empty())
+        .cloned();
+    let pool = s.pool.clone();
+    let rows = db_async::run(move || {
+        crate::dynamic_api::list(&pool, project_id.as_deref(), environment_id.as_deref())
+    })
+    .await
     .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&rows).unwrap_or(Value::Null)))
 }
@@ -69,7 +73,10 @@ pub(crate) async fn dynamic_variables_create(
         enabled: body.enabled,
         sort_order: body.sort_order,
     };
-    let stored = crate::dynamic_api::create(&s.pool, opts).map_err(map_app_error)?;
+    let pool = s.pool.clone();
+    let stored = db_async::run(move || crate::dynamic_api::create(&pool, opts))
+        .await
+        .map_err(map_app_error)?;
     Ok((
         StatusCode::CREATED,
         Json(serde_json::to_value(&stored).unwrap_or(Value::Null)),
@@ -82,7 +89,10 @@ pub(crate) async fn dynamic_variables_update(
     Path(id): Path<String>,
     Json(patch): Json<DynamicVariablePatch>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let row = crate::dynamic_api::update(&s.pool, &id, patch).map_err(map_app_error)?;
+    let pool = s.pool.clone();
+    let row = db_async::run(move || crate::dynamic_api::update(&pool, &id, patch))
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&row).unwrap_or(Value::Null)))
 }
 
@@ -91,7 +101,10 @@ pub(crate) async fn dynamic_variables_delete(
     State(s): State<Arc<WebState>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, HttpErrorResponse> {
-    crate::dynamic_api::delete(&s.pool, &id).map_err(map_app_error)?;
+    let pool = s.pool.clone();
+    db_async::run(move || crate::dynamic_api::delete(&pool, &id))
+        .await
+        .map_err(map_app_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -128,17 +141,20 @@ pub(crate) async fn dynamic_variables_set_override(
     Path(id): Path<String>,
     Json(body): Json<DynamicVariableOverrideBody>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    crate::dynamic_api::set_override(
-        &s.pool,
-        &id,
-        body.value,
-        body.expires_at,
-        body.forever.unwrap_or(false),
-        body.environment_id.as_deref(),
-    )
+    let pool = s.pool.clone();
+    let view = db_async::run(move || {
+        crate::dynamic_api::set_override(
+            &pool,
+            &id,
+            body.value,
+            body.expires_at,
+            body.forever.unwrap_or(false),
+            body.environment_id.as_deref(),
+        )?;
+        crate::dynamic_api::get(&pool, &id, body.environment_id.as_deref())
+    })
+    .await
     .map_err(map_app_error)?;
-    let view = crate::dynamic_api::get(&s.pool, &id, body.environment_id.as_deref())
-        .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&view).unwrap_or(Value::Null)))
 }
 

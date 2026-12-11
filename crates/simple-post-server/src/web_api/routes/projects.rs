@@ -8,6 +8,7 @@ use axum::{
 use serde_json::{json, Value};
 
 use crate::db;
+use crate::db_async;
 use crate::error::AppError;
 
 use super::super::{map_app_error, HttpErrorResponse, WebState};
@@ -17,7 +18,9 @@ use super::super::ensure_server_id;
 pub(crate) async fn projects_list(
     State(s): State<Arc<WebState>>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let rows = db::with_conn(&s.pool, db::projects::list).map_err(map_app_error)?;
+    let rows = db_async::with_conn(&s.pool, db::projects::list)
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(
         serde_json::to_value(rows).unwrap_or_else(|_| json!([])),
     ))
@@ -27,7 +30,9 @@ pub(crate) async fn projects_get(
     State(s): State<Arc<WebState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let row = db::with_conn(&s.pool, |c| db::projects::get(c, &id)).map_err(map_app_error)?;
+    let row = db_async::with_conn(&s.pool, move |c| db::projects::get(c, &id))
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(row).unwrap_or(Value::Null)))
 }
 
@@ -69,8 +74,10 @@ pub(crate) async fn projects_create(
     ensure_server_id(&mut body);
     let id = body.get("id").and_then(Value::as_str).map(str::to_string);
 
-    let created =
-        crate::project_api::create_project(&s.pool, id, name, opts).map_err(map_app_error)?;
+    let pool = s.pool.clone();
+    let created = db_async::run(move || crate::project_api::create_project(&pool, id, name, opts))
+        .await
+        .map_err(map_app_error)?;
     Ok((
         StatusCode::CREATED,
         Json(serde_json::to_value(&created).unwrap_or(Value::Null)),
@@ -82,10 +89,13 @@ pub(crate) async fn projects_update(
     Path(id): Path<String>,
     Json(patch): Json<crate::domain::ProjectPatch>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    // `db::with_tx` 收 `Fn` 闭包（不是 `FnOnce`），故不能把 `patch` 移进去——克隆一下。
-    // 这个结构体是个小的扁平对象。
-    let row = db::with_tx(&s.pool, |c| db::projects::update(c, &id, patch.clone()))
-        .map_err(map_app_error)?;
+    // `db_async::with_tx` 收 `Fn` 闭包（不是 `FnOnce`，底层 `with_tx` 会重试），故不能把
+    // `patch` 移进去——克隆一下。这个结构体是个小的扁平对象。
+    let row = db_async::with_tx(&s.pool, move |c| {
+        db::projects::update(c, &id, patch.clone())
+    })
+    .await
+    .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(row).unwrap_or(Value::Null)))
 }
 
@@ -93,7 +103,9 @@ pub(crate) async fn projects_delete(
     State(s): State<Arc<WebState>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, HttpErrorResponse> {
-    db::with_tx(&s.pool, |c| db::projects::delete(c, &id)).map_err(map_app_error)?;
+    db_async::with_tx(&s.pool, move |c| db::projects::delete(c, &id))
+        .await
+        .map_err(map_app_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 

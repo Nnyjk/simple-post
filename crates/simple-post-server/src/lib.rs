@@ -28,6 +28,9 @@ pub mod auth;
 /// 两个二进制共用的 CLI 片段（`serve-web` / `mcp` 的解析与启动）。
 pub mod cli;
 pub mod daemon_supervisor;
+/// 把阻塞的 `db::with_conn` / `db::with_tx` 与同步编排层调用挪下 Tokio worker：
+/// 池只有 4 条连接，REST 处理器不能在工作线程上等 SQLite 锁。
+pub mod db_async;
 pub mod dto;
 /// 动态变量的编排层。Tauri 命令与 REST 路由都只调它，故两条 transport 不必各写一遍
 /// ——见 AGENTS.md 的 dual-transport invariant。

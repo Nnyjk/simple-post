@@ -7,6 +7,7 @@ use axum::{
 };
 
 use crate::db;
+use crate::db_async;
 use crate::error::AppError;
 
 use super::super::{map_app_error, HttpErrorResponse, WebState};
@@ -22,8 +23,9 @@ pub(crate) async fn permissions_get(
     // 镜像 Tauri 命令：回裸的 `Permission`（经
     // `#[serde(rename_all = "lowercase")]` 序列化为小写字符串）。TS 侧在 IPC 那边已经
     // 持有这份契约。
-    let perm =
-        db::with_conn(&s.pool, |c| db::permissions::get(c, &project_id)).map_err(map_app_error)?;
+    let perm = db_async::with_conn(&s.pool, move |c| db::permissions::get(c, &project_id))
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(perm.as_str().to_string()))
 }
 
@@ -40,6 +42,8 @@ pub(crate) async fn permissions_set(
             body.permission
         )))
     })?;
-    db::with_tx(&s.pool, |c| db::permissions::set(c, &project_id, perm)).map_err(map_app_error)?;
+    db_async::with_tx(&s.pool, move |c| db::permissions::set(c, &project_id, perm))
+        .await
+        .map_err(map_app_error)?;
     Ok(StatusCode::NO_CONTENT)
 }

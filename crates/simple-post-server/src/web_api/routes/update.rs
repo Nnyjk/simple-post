@@ -18,7 +18,8 @@ use axum::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::super::WebState;
+use super::super::{map_app_error, HttpErrorResponse, WebState};
+use crate::db_async;
 use crate::update_api::{self, ApplyError, UpdateApplyResult, UpdateDeployment};
 use simple_post_core::update::UpdateCheck;
 
@@ -43,11 +44,13 @@ pub(crate) async fn update_check(
 
 pub(crate) async fn update_deployment(
     State(state): State<Arc<WebState>>,
-) -> Json<UpdateDeployment> {
-    Json(update_api::deployment(
-        &state.pool,
-        state.password.is_some(),
-    ))
+) -> Result<Json<UpdateDeployment>, HttpErrorResponse> {
+    let pool = state.pool.clone();
+    let password_mode = state.password.is_some();
+    let out = db_async::run(move || Ok(update_api::deployment(&pool, password_mode)))
+        .await
+        .map_err(map_app_error)?;
+    Ok(Json(out))
 }
 
 pub(crate) async fn update_apply(

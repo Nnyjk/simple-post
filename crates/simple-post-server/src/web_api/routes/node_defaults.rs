@@ -14,6 +14,7 @@ use axum::{
 use serde_json::Value;
 
 use crate::db;
+use crate::db_async;
 use crate::domain::NodeDefaultsPatch;
 
 use super::super::{map_app_error, HttpErrorResponse, WebState};
@@ -22,7 +23,10 @@ use super::super::{map_app_error, HttpErrorResponse, WebState};
 pub(crate) async fn node_defaults_list(
     State(s): State<Arc<WebState>>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let out = crate::project_api::list_node_defaults(&s.pool).map_err(map_app_error)?;
+    let pool = s.pool.clone();
+    let out = db_async::run(move || crate::project_api::list_node_defaults(&pool))
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(
         serde_json::to_value(&out).unwrap_or_else(|_| Value::Array(Vec::new())),
     ))
@@ -33,8 +37,9 @@ pub(crate) async fn node_defaults_get(
     State(s): State<Arc<WebState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let defaults =
-        db::with_conn(&s.pool, |c| db::nodes::get_defaults(c, &id)).map_err(map_app_error)?;
+    let defaults = db_async::with_conn(&s.pool, move |c| db::nodes::get_defaults(c, &id))
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&defaults).unwrap_or(Value::Null)))
 }
 
@@ -44,8 +49,11 @@ pub(crate) async fn node_defaults_patch(
     Path(id): Path<String>,
     Json(patch): Json<NodeDefaultsPatch>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let defaults = db::with_tx(&s.pool, |c| db::nodes::set_defaults(c, &id, patch.clone()))
-        .map_err(map_app_error)?;
+    let defaults = db_async::with_tx(&s.pool, move |c| {
+        db::nodes::set_defaults(c, &id, patch.clone())
+    })
+    .await
+    .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&defaults).unwrap_or(Value::Null)))
 }
 

@@ -4,6 +4,7 @@ use axum::{extract::State, Json};
 use serde_json::Value;
 
 use crate::db;
+use crate::db_async;
 
 use super::super::{map_app_error, HttpErrorResponse, WebState};
 
@@ -18,7 +19,8 @@ pub(crate) async fn request_settings_get(
     // 行缺失 → `unwrap_or_default()`。与 Tauri 命令「总是返回一个值」的契约一致，
     // 故 renderer 可以无条件调它。
     let stored: Option<crate::domain::RequestSettings> =
-        db::with_conn(&s.pool, |c| db::preferences::get(c, REQUEST_SETTINGS_KEY))
+        db_async::with_conn(&s.pool, |c| db::preferences::get(c, REQUEST_SETTINGS_KEY))
+            .await
             .map_err(map_app_error)?;
     let settings = stored.unwrap_or_default();
     Ok(Json(serde_json::to_value(&settings).unwrap_or(Value::Null)))
@@ -34,10 +36,12 @@ pub(crate) async fn request_settings_put(
     // `RequestSettings` 带 `#[serde(default)]`，故省略某字段的 body 会被接受，且该字段
     // 被重置为默认值而非被拒。这是为了读取旧版本写下的 blob 而刻意做的取舍；见该字段
     // 自己的文档。要整体替换请把三个字段都发上。
-    db::with_tx(&s.pool, |c| {
+    let body = db_async::with_tx(&s.pool, move |c| {
         // 走专用的写入口：它会校验 TLS 那三个路径字段（通用写入口不会）。
-        db::preferences::set_request_settings(c, &body)
+        db::preferences::set_request_settings(c, &body)?;
+        Ok(body.clone())
     })
+    .await
     .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&body).unwrap_or(Value::Null)))
 }

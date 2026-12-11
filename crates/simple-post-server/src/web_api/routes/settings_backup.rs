@@ -8,12 +8,15 @@ use std::sync::Arc;
 use axum::{extract::State, Json};
 
 use super::super::{map_app_error, HttpErrorResponse, WebState};
+use crate::db_async;
 use crate::settings_api::{self, SettingsBackup};
 
 pub(crate) async fn settings_backup_get(
     State(s): State<Arc<WebState>>,
 ) -> Result<Json<SettingsBackup>, HttpErrorResponse> {
-    settings_api::backup(&s.pool)
+    let pool = s.pool.clone();
+    db_async::run(move || settings_api::backup(&pool))
+        .await
         .map(Json)
         .map_err(map_app_error)
 }

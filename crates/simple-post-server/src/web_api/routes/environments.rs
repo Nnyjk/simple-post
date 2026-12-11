@@ -9,6 +9,7 @@ use axum::{
 use serde_json::{json, Value};
 
 use crate::db;
+use crate::db_async;
 use crate::error::AppError;
 
 use super::super::{ensure_server_id, map_app_error, HttpErrorResponse, WebState};
@@ -24,11 +25,17 @@ pub(crate) async fn environments_list(
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
     let rows = match params.get("projectId") {
-        Some(project_id) => db::with_conn(&s.pool, |c| {
-            db::environments::list_by_project(c, project_id)
-        })
-        .map_err(map_app_error)?,
-        None => db::with_conn(&s.pool, db::environments::list_all).map_err(map_app_error)?,
+        Some(project_id) => {
+            let project_id = project_id.clone();
+            db_async::with_conn(&s.pool, move |c| {
+                db::environments::list_by_project(c, &project_id)
+            })
+            .await
+            .map_err(map_app_error)?
+        }
+        None => db_async::with_conn(&s.pool, db::environments::list_all)
+            .await
+            .map_err(map_app_error)?,
     };
     Ok(Json(
         serde_json::to_value(&rows).unwrap_or_else(|_| json!([])),
@@ -80,8 +87,12 @@ pub(crate) async fn environments_create(
 
     // 回传**落库之后**的那一行：创建时刻是它在库里认「默认环境」用的字段，回传 0
     // 的话界面手里的创建时刻与库里对不上，两侧会算出两个不同的默认环境。
-    let created = crate::environment_api::create_environment(&s.pool, id, project_id, name, opts)
-        .map_err(map_app_error)?;
+    let pool = s.pool.clone();
+    let created = db_async::run(move || {
+        crate::environment_api::create_environment(&pool, id, project_id, name, opts)
+    })
+    .await
+    .map_err(map_app_error)?;
     Ok((
         StatusCode::CREATED,
         Json(serde_json::to_value(&created).unwrap_or(Value::Null)),
@@ -93,9 +104,10 @@ pub(crate) async fn environments_update(
     Path(env_id): Path<String>,
     Json(patch): Json<crate::domain::EnvironmentPatch>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let row = db::with_tx(&s.pool, |c| {
+    let row = db_async::with_tx(&s.pool, move |c| {
         db::environments::update(c, &env_id, patch.clone())
     })
+    .await
     .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&row).unwrap_or(Value::Null)))
 }
@@ -104,7 +116,9 @@ pub(crate) async fn environments_delete(
     State(s): State<Arc<WebState>>,
     Path(env_id): Path<String>,
 ) -> Result<StatusCode, HttpErrorResponse> {
-    db::with_tx(&s.pool, |c| db::environments::delete(c, &env_id)).map_err(map_app_error)?;
+    db_async::with_tx(&s.pool, move |c| db::environments::delete(c, &env_id))
+        .await
+        .map_err(map_app_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -113,9 +127,10 @@ pub(crate) async fn environments_set_var(
     Path(env_id): Path<String>,
     Json(body): Json<EnvSetVarBody>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let row = db::with_tx(&s.pool, |c| {
+    let row = db_async::with_tx(&s.pool, move |c| {
         db::environments::set_var(c, &env_id, &body.key, body.value.as_deref())
     })
+    .await
     .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&row).unwrap_or(Value::Null)))
 }
@@ -125,9 +140,10 @@ pub(crate) async fn environments_set_var_disabled(
     Path(env_id): Path<String>,
     Json(body): Json<EnvSetVarDisabledBody>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let row = db::with_tx(&s.pool, |c| {
+    let row = db_async::with_tx(&s.pool, move |c| {
         db::environments::set_var_disabled(c, &env_id, &body.key, body.disabled)
     })
+    .await
     .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&row).unwrap_or(Value::Null)))
 }
@@ -137,9 +153,10 @@ pub(crate) async fn environments_rename_var(
     Path(env_id): Path<String>,
     Json(body): Json<EnvRenameVarBody>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let row = db::with_tx(&s.pool, |c| {
+    let row = db_async::with_tx(&s.pool, move |c| {
         db::environments::rename_var(c, &env_id, &body.from_key, &body.to_key)
     })
+    .await
     .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&row).unwrap_or(Value::Null)))
 }
@@ -155,7 +172,7 @@ pub(crate) async fn environments_set_module_baseurl(
     Path(env_id): Path<String>,
     Json(body): Json<EnvSetModuleBaseUrlBody>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let row = db::with_tx(&s.pool, |c| {
+    let row = db_async::with_tx(&s.pool, move |c| {
         db::environments::set_module_base_url(
             c,
             &env_id,
@@ -164,6 +181,7 @@ pub(crate) async fn environments_set_module_baseurl(
             body.rewrites.as_deref(),
         )
     })
+    .await
     .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&row).unwrap_or(Value::Null)))
 }

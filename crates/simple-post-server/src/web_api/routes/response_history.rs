@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::db;
+use crate::db_async;
 use crate::domain::{StoredRequestSnapshot, StoredResponse};
 
 use super::super::{map_app_error, HttpErrorResponse, WebState};
@@ -35,9 +36,10 @@ pub(crate) async fn response_history_list(
     State(s): State<Arc<WebState>>,
     Path(endpoint_id): Path<String>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let rows = db::with_conn(&s.pool, |c| {
+    let rows = db_async::with_conn(&s.pool, move |c| {
         db::response_history::list_by_endpoint(c, &endpoint_id)
     })
+    .await
     .map_err(map_app_error)?;
     // 序列化失败时给 `[]` 而非 `null`：这份行集是 renderer 会往里追加的列表，那里的
     // `null` 会被读成「服务端根本没有历史表」而不是「这次读失败了」。
@@ -71,9 +73,10 @@ pub(crate) async fn response_history_append(
     State(s): State<Arc<WebState>>,
     Json(body): Json<ResponseHistoryAppendBody>,
 ) -> Result<(StatusCode, Json<Value>), HttpErrorResponse> {
-    let entry = db::with_tx(&s.pool, |c| {
+    let entry = db_async::with_tx(&s.pool, move |c| {
         db::response_history::append(c, &body.endpoint_id, &body.response, body.request.as_ref())
     })
+    .await
     .map_err(map_app_error)?;
     Ok((
         StatusCode::CREATED,
@@ -90,8 +93,11 @@ pub(crate) async fn response_history_clear(
     State(s): State<Arc<WebState>>,
     Path(endpoint_id): Path<String>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let removed = db::with_tx(&s.pool, |c| db::response_history::clear(c, &endpoint_id))
-        .map_err(map_app_error)?;
+    let removed = db_async::with_tx(&s.pool, move |c| {
+        db::response_history::clear(c, &endpoint_id)
+    })
+    .await
+    .map_err(map_app_error)?;
     Ok(Json(json!({ "removed": removed })))
 }
 
@@ -113,9 +119,10 @@ pub(crate) async fn response_history_set_favorite(
     State(s): State<Arc<WebState>>,
     Json(body): Json<ResponseHistoryFavoriteBody>,
 ) -> Result<Json<bool>, HttpErrorResponse> {
-    let found = db::with_tx(&s.pool, |c| {
+    let found = db_async::with_tx(&s.pool, move |c| {
         db::response_history::set_favorite(c, &body.id, body.favorite)
     })
+    .await
     .map_err(map_app_error)?;
     Ok(Json(found))
 }
@@ -126,8 +133,9 @@ pub(crate) async fn response_history_set_favorite(
 pub(crate) async fn response_history_keep_get(
     State(s): State<Arc<WebState>>,
 ) -> Result<Json<i64>, HttpErrorResponse> {
-    let keep =
-        db::with_conn(&s.pool, db::preferences::response_history_keep).map_err(map_app_error)?;
+    let keep = db_async::with_conn(&s.pool, db::preferences::response_history_keep)
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(keep))
 }
 
@@ -145,12 +153,13 @@ pub(crate) async fn response_history_keep_put(
     State(s): State<Arc<WebState>>,
     Json(body): Json<ResponseHistoryKeepBody>,
 ) -> Result<Json<i64>, HttpErrorResponse> {
-    let applied = db::with_tx(&s.pool, |c| {
+    let applied = db_async::with_tx(&s.pool, move |c| {
         db::preferences::set_response_history_keep(c, body.keep)?;
         let applied = db::preferences::response_history_keep(c)?;
         db::response_history::trim_all(c, applied)?;
         Ok(applied)
     })
+    .await
     .map_err(map_app_error)?;
     Ok(Json(applied))
 }
