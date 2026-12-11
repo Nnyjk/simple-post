@@ -21,6 +21,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::db;
+use crate::db_async;
 use crate::domain::{RequestSettings, ResourceNodeType};
 use crate::error::AppError;
 use crate::script::{
@@ -184,28 +185,37 @@ pub(crate) async fn nodes_list(
         })?),
         None => None,
     };
-    let root_id = params.get("rootId").map(String::as_str);
+    let root_id = params.get("rootId").cloned();
     if kind.is_some() && root_id.is_none() {
         return Err(map_app_error(AppError::Validation(
             "type filter requires rootId".into(),
         )));
     }
-    let rows = match params.get("q") {
-        Some(q) => db::with_conn(&s.pool, |c| db::nodes::search_scoped(c, q, root_id, kind))
-            .map_err(map_app_error)?,
+    let q = params.get("q").cloned();
+    let rows = match q {
+        Some(q) => {
+            db_async::with_conn(&s.pool, move |c| {
+                db::nodes::search_scoped(c, &q, root_id.as_deref(), kind)
+            })
+            .await
+        }
         None => match (kind, root_id) {
             (Some(k), Some(root)) => {
-                db::with_conn(&s.pool, |c| db::nodes::list_by_root_and_type(c, root, k))
-                    .map_err(map_app_error)?
+                db_async::with_conn(&s.pool, move |c| {
+                    db::nodes::list_by_root_and_type(c, &root, k)
+                })
+                .await
             }
-            (None, Some(root)) => db::with_conn(&s.pool, |c| db::nodes::list_by_root(c, root))
-                .map_err(map_app_error)?,
+            (None, Some(root)) => {
+                db_async::with_conn(&s.pool, move |c| db::nodes::list_by_root(c, &root)).await
+            }
             // 首屏还没有当前项目时返回整棵树，好让 SPA 仍能渲染出点什么。
-            (None, None) => db::with_conn(&s.pool, db::nodes::list_all).map_err(map_app_error)?,
+            (None, None) => db_async::with_conn(&s.pool, db::nodes::list_all).await,
             // 上面已经把这个组合拒掉了。
             (Some(_), None) => unreachable!("type filter without rootId is rejected above"),
         },
-    };
+    }
+    .map_err(map_app_error)?;
     Ok(Json(
         serde_json::to_value(&rows).unwrap_or_else(|_| json!([])),
     ))
@@ -219,11 +229,19 @@ pub(crate) async fn nodes_children(
     State(s): State<Arc<WebState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let rows = match (params.get("parentId"), params.get("projectId")) {
-        (Some(parent), _) => db::with_conn(&s.pool, |c| db::nodes::list_children(c, parent, None)),
-        (None, Some(project)) => db::with_conn(&s.pool, |c| {
-            db::nodes::list_by_root_and_type(c, project, ResourceNodeType::Module)
-        }),
+    let rows = match (
+        params.get("parentId").cloned(),
+        params.get("projectId").cloned(),
+    ) {
+        (Some(parent), _) => {
+            db_async::with_conn(&s.pool, move |c| db::nodes::list_children(c, &parent, None)).await
+        }
+        (None, Some(project)) => {
+            db_async::with_conn(&s.pool, move |c| {
+                db::nodes::list_by_root_and_type(c, &project, ResourceNodeType::Module)
+            })
+            .await
+        }
         (None, None) => Err(AppError::Validation(
             "parentId or projectId is required".into(),
         )),
@@ -241,13 +259,14 @@ pub(crate) async fn nodes_search_paths(
     State(s): State<Arc<WebState>>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let q = params.get("q").map(String::as_str).unwrap_or("");
+    let q = params.get("q").cloned().unwrap_or_default();
     let limit = params
         .get("limit")
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(50);
-    let rows =
-        db::with_conn(&s.pool, |c| db::nodes::search_paths(c, q, limit)).map_err(map_app_error)?;
+    let rows = db_async::with_conn(&s.pool, move |c| db::nodes::search_paths(c, &q, limit))
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(
         serde_json::to_value(&rows).unwrap_or_else(|_| json!([])),
     ))
@@ -258,7 +277,9 @@ pub(crate) async fn nodes_get(
     State(s): State<Arc<WebState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let row = db::with_conn(&s.pool, |c| db::nodes::get(c, &id)).map_err(map_app_error)?;
+    let row = db_async::with_conn(&s.pool, move |c| db::nodes::get(c, &id))
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&row).unwrap_or(Value::Null)))
 }
 
@@ -278,24 +299,26 @@ pub(crate) async fn nodes_create(
 
     // 子节点的归属由父节点蕴含。故在此推导，调用方只需点名父节点，两者不可能矛盾——
     // 规则与理由都和 Tauri 命令里 root_id 为空的分支相同。
-    let root_id = crate::project_api::resolve_root_id(
-        &s.pool,
-        parsed.node.root_id.as_deref(),
-        parsed.node.parent_id.as_deref(),
-    )
+    let root_hint = parsed.node.root_id.clone();
+    let parent_hint = parsed.node.parent_id.clone();
+    let pool = s.pool.clone();
+    let root_id = db_async::run(move || {
+        crate::project_api::resolve_root_id(&pool, root_hint.as_deref(), parent_hint.as_deref())
+    })
+    .await
     .map_err(map_app_error)?;
     let node = parsed.node.into_node(&root_id);
 
     // 在此展开可选的 detail 块而不是在 DTO 里，好让半填的 endpoint（"新建请求"只发
     // 一个 url）采用与 Tauri 命令相同的默认值。
-    let created = crate::project_api::create_node(
-        &s.pool,
-        crate::project_api::NodeCreateInput {
-            node,
-            detail: parsed.detail,
-        },
-    )
-    .map_err(map_app_error)?;
+    let input = crate::project_api::NodeCreateInput {
+        node,
+        detail: parsed.detail,
+    };
+    let pool = s.pool.clone();
+    let created = db_async::run(move || crate::project_api::create_node(&pool, input))
+        .await
+        .map_err(map_app_error)?;
     Ok((
         StatusCode::CREATED,
         Json(serde_json::to_value(&created).unwrap_or(Value::Null)),
@@ -311,7 +334,8 @@ pub(crate) async fn nodes_update(
     Json(patch): Json<crate::domain::ResourceNodePatch>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
     // `with_tx` 要 `Fn`，故 patch 克隆而非移动。
-    let row = db::with_tx(&s.pool, |c| db::nodes::update(c, &id, patch.clone()))
+    let row = db_async::with_tx(&s.pool, move |c| db::nodes::update(c, &id, patch.clone()))
+        .await
         .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&row).unwrap_or(Value::Null)))
 }
@@ -323,7 +347,9 @@ pub(crate) async fn nodes_delete(
     State(s): State<Arc<WebState>>,
     Path(id): Path<String>,
 ) -> Result<StatusCode, HttpErrorResponse> {
-    db::with_tx(&s.pool, |c| db::nodes::delete(c, &id)).map_err(map_app_error)?;
+    db_async::with_tx(&s.pool, move |c| db::nodes::delete(c, &id))
+        .await
+        .map_err(map_app_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -335,9 +361,10 @@ pub(crate) async fn nodes_move(
     State(s): State<Arc<WebState>>,
     Json(body): Json<NodeMoveBody>,
 ) -> Result<StatusCode, HttpErrorResponse> {
-    db::with_tx(&s.pool, |c| {
+    db_async::with_tx(&s.pool, move |c| {
         db::nodes::move_many(c, &body.node_ids, body.parent_id.as_deref(), body.index)
     })
+    .await
     .map_err(map_app_error)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -351,7 +378,10 @@ pub(crate) async fn nodes_move(
 pub(crate) async fn endpoint_details_list(
     State(s): State<Arc<WebState>>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let out = crate::project_api::list_endpoint_details(&s.pool).map_err(map_app_error)?;
+    let pool = s.pool.clone();
+    let out = db_async::run(move || crate::project_api::list_endpoint_details(&pool))
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(
         serde_json::to_value(&out).unwrap_or_else(|_| json!([])),
     ))
@@ -362,7 +392,9 @@ pub(crate) async fn node_endpoint_detail_get(
     State(s): State<Arc<WebState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let d = db::with_conn(&s.pool, |c| db::endpoint_details::get(c, &id)).map_err(map_app_error)?;
+    let d = db_async::with_conn(&s.pool, move |c| db::endpoint_details::get(c, &id))
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&d).unwrap_or(Value::Null)))
 }
 
@@ -372,9 +404,10 @@ pub(crate) async fn node_endpoint_detail_patch(
     Path(id): Path<String>,
     Json(patch): Json<crate::domain::EndpointDetailPatch>,
 ) -> Result<Json<Value>, HttpErrorResponse> {
-    let d = db::with_tx(&s.pool, |c| {
+    let d = db_async::with_tx(&s.pool, move |c| {
         db::endpoint_details::update(c, &id, patch.clone())
     })
+    .await
     .map_err(map_app_error)?;
     Ok(Json(serde_json::to_value(&d).unwrap_or(Value::Null)))
 }
@@ -407,8 +440,11 @@ pub(crate) async fn node_duplicate(
     body: Option<Json<NodeDuplicateBody>>,
 ) -> Result<(StatusCode, Json<Value>), HttpErrorResponse> {
     let new_id = body.and_then(|Json(b)| b.new_id);
-    let created = db::with_tx(&s.pool, |c| db::nodes::duplicate(c, &id, new_id.as_deref()))
-        .map_err(map_app_error)?;
+    let created = db_async::with_tx(&s.pool, move |c| {
+        db::nodes::duplicate(c, &id, new_id.as_deref())
+    })
+    .await
+    .map_err(map_app_error)?;
     Ok((
         StatusCode::CREATED,
         Json(serde_json::to_value(&created).unwrap_or(Value::Null)),

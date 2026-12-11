@@ -3,6 +3,7 @@ use std::sync::Arc;
 use axum::{extract::State, Json};
 use serde::{Deserialize, Serialize};
 
+use crate::db_async;
 use crate::error::AppError;
 use crate::permissions::CapabilityPolicy;
 
@@ -39,7 +40,10 @@ pub(crate) async fn mcp_log_tail(
 pub(crate) async fn mcp_http_config_get(
     State(s): State<Arc<WebState>>,
 ) -> Result<Json<crate::http_config::McpHttpConfigView>, HttpErrorResponse> {
-    crate::http_config::read_http_config_view(&s.pool, s.password.as_deref())
+    let pool = s.pool.clone();
+    let password = s.password.clone();
+    db_async::run(move || crate::http_config::read_http_config_view(&pool, password.as_deref()))
+        .await
         .map(Json)
         .map_err(map_app_error)
 }
@@ -76,7 +80,11 @@ pub(crate) async fn mcp_http_config_put(
     State(s): State<Arc<WebState>>,
     Json(body): Json<McpHttpConfigBody>,
 ) -> Result<Json<crate::http_config::McpHttpConfigDto>, HttpErrorResponse> {
-    crate::http_config::write_http_config(&s.pool, body.into_config(), s.password.as_deref())
+    let config = body.into_config();
+    let pool = s.pool.clone();
+    let password = s.password.clone();
+    db_async::run(move || crate::http_config::write_http_config(&pool, config, password.as_deref()))
+        .await
         .map(Json)
         .map_err(map_app_error)
 }
@@ -100,11 +108,9 @@ pub(crate) struct CapabilityResponse {
 pub(crate) async fn mcp_capability_get(
     State(s): State<Arc<WebState>>,
 ) -> Result<Json<CapabilityResponse>, HttpErrorResponse> {
-    let pool = s.pool.clone();
-    let policy = match crate::db::with_conn(&pool, crate::db::preferences::mcp_policy) {
-        Ok(p) => p,
-        Err(e) => return Err(map_app_error(e)),
-    };
+    let policy = db_async::with_conn(&s.pool, crate::db::preferences::mcp_policy)
+        .await
+        .map_err(map_app_error)?;
     Ok(Json(CapabilityResponse { policy }))
 }
 
@@ -119,7 +125,6 @@ pub(crate) async fn mcp_capability_put(
     State(s): State<Arc<WebState>>,
     Json(body): Json<CapabilitySetBody>,
 ) -> Result<Json<CapabilityResponse>, HttpErrorResponse> {
-    let pool = s.pool.clone();
     let parsed = match CapabilityPolicy::parse(&body.policy) {
         Some(p) => p,
         None => {
@@ -129,11 +134,11 @@ pub(crate) async fn mcp_capability_put(
             ))))
         }
     };
-    if let Err(e) =
-        crate::db::with_conn(&pool, |c| crate::db::preferences::set_mcp_policy(c, parsed))
-    {
-        return Err(map_app_error(e));
-    }
+    db_async::with_conn(&s.pool, move |c| {
+        crate::db::preferences::set_mcp_policy(c, parsed)
+    })
+    .await
+    .map_err(map_app_error)?;
     Ok(Json(CapabilityResponse { policy: parsed }))
 }
 
