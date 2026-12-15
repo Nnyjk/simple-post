@@ -354,8 +354,9 @@ pub fn find_endpoint_by_identity(
         let detail = match db::endpoint_details::get(conn, &child.id) {
             Ok(d) => d,
             // 端点节点没有配置行是数据坏了，不该让整次寻址失败；跳过它，
-            // 剩下的照常比。
-            Err(_) => continue,
+            // 剩下的照常比。真正的数据库故障必须报出去。
+            Err(AppError::NotFound(_)) => continue,
+            Err(e) => return Err(e),
         };
         if child.name.trim() == name.trim()
             && detail.method == want

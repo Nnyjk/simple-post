@@ -6,7 +6,7 @@
 
 use std::collections::HashSet;
 
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::db;
 use crate::domain::{AuthConfig, AuthType, EndpointDetail, KeyValue, ResourceNodeType};
@@ -44,7 +44,7 @@ pub fn chain(conn: &mut Connection, node_id: &str) -> Result<Vec<ChainNode>, App
                 params![id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
-            .ok();
+            .optional()?;
         let Some((id, parent_id, kind, name)) = row else {
             break;
         };

@@ -231,12 +231,13 @@ pub(super) fn to_token(resp: BasicTokenResponse) -> OAuth2Token {
             .scopes()
             .map(|s| s.iter().map(|v| v.as_str()).collect::<Vec<_>>().join(" "))
             .filter(|s| !s.is_empty()),
-        // `expires_in` 缺失 = 不知道何时过期。别拿 0 当「已过期」。
+        // `expires_in` 缺失 = 不知道何时过期。别拿 0 当「已过期」；负数、超出 i64
+        // 或加法溢出同样视为未知，避免回绕成负时间戳或 panic。
         expires_at: resp
             .expires_in()
             .and_then(|d| i64::try_from(d.as_secs()).ok())
             .filter(|s| *s > 0)
-            .map(|s| now + s),
+            .and_then(|s| now.checked_add(s)),
         obtained_at: now,
     }
 }

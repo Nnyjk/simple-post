@@ -156,6 +156,30 @@
         "url": "https://api.example.com/users?to%20ken%26x=abc123",
         "headers": []
       }
+    },
+    {
+      "name": "query 档把 token 插到已有查询串与片段之前",
+      "tokenLocation": "query",
+      "tokenParam": "",
+      "token": { "accessToken": "abc123", "tokenType": "Bearer" },
+      "headers": [],
+      "url": "https://api.example.com/users?page=2#top",
+      "expected": {
+        "url": "https://api.example.com/users?page=2&access_token=abc123#top",
+        "headers": []
+      }
+    },
+    {
+      "name": "query 档在只有片段时仍先起查询串并保留片段",
+      "tokenLocation": "query",
+      "tokenParam": "",
+      "token": { "accessToken": "abc123", "tokenType": "Bearer" },
+      "headers": [],
+      "url": "https://api.example.com/users#top",
+      "expected": {
+        "url": "https://api.example.com/users?access_token=abc123#top",
+        "headers": []
+      }
     }
   ]
 }

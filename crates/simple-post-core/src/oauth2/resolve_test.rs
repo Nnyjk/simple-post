@@ -93,6 +93,40 @@ async fn resolve_does_not_claim_a_cache_hit_was_a_fresh_fetch() {
 }
 
 #[tokio::test]
+async fn resolve_reports_a_network_fetch_as_refreshed_and_the_next_cache_hit_as_not() {
+    let pool = fresh_pool();
+    let idp = FakeIdp::start(
+        "200 OK",
+        "application/json",
+        r#"{"access_token":"AT-RESOLVE","token_type":"Bearer","expires_in":600}"#,
+    )
+    .await;
+    let mut cfg = client_credentials();
+    cfg.token_url = idp.url.clone();
+    let req = OAuth2TokenRequest {
+        auth: AuthConfig {
+            kind: AuthType::Oauth2,
+            oauth2: Some(cfg),
+            ..AuthConfig::default()
+        },
+        manual: None,
+        force: false,
+        vars: HashMap::new(),
+    };
+
+    let first = resolve(&pool, &req).await.expect("首次网络取 token");
+    assert_eq!(first.access_token, "AT-RESOLVE");
+    assert!(first.refreshed, "本次真的发了网络请求");
+
+    let second = resolve(&pool, &req).await.expect("立即命中缓存");
+    assert!(
+        !second.refreshed,
+        "刚写入缓存的 token 再次 resolve 仍是缓存命中"
+    );
+    let _ = idp.received().await;
+}
+
+#[tokio::test]
 async fn a_token_endpoint_redirect_does_not_get_the_credentials_resent() {
     // 这个假 IdP 回一个 302 并把 `Location` 指到**另一个** listener：跟随重定向就会把
     // Basic 头里的 client secret 再寄一次过去。

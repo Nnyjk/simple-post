@@ -123,6 +123,7 @@ fn the_scan_covers_the_fields_that_actually_get_substituted() {
         path_params: &[],
         headers: &headers,
         body: &body,
+        graphql: None,
         auth: &auth,
     };
     let names = list_names(&parts);
@@ -156,6 +157,7 @@ fn a_disabled_parameter_is_not_referenced() {
         path_params: &[],
         headers: &[],
         body: &RequestBody::default(),
+        graphql: None,
         auth: &AuthConfig::default(),
     };
     assert!(list_names(&parts).is_empty());

@@ -378,6 +378,15 @@ fn an_absent_expires_in_leaves_the_expiry_unknown() {
     );
 }
 
+#[test]
+fn an_overflowing_expires_in_does_not_panic_or_wrap_negative() {
+    for value in ["9223372036854775807", "18446744073709551615"] {
+        let body = format!(r#"{{"access_token":"AT","expires_in":{value}}}"#);
+        let t = parse_token_response(200, &body, "application/json").unwrap();
+        assert_eq!(t.expires_at, None, "expires_in={value} 应落到未知过期");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 过期判断
 // ---------------------------------------------------------------------------

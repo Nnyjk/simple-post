@@ -132,8 +132,10 @@ pub fn placeholders(url: &str) -> Vec<String> {
 /// `values` 是「占位符名 → 取到的值」，值是**未经编码**的原文：编码由本函数统一做，字符集取
 /// [`percent_encode`]，故路径参数的值与查询参数的值遵守同一条编码纪律。
 ///
-/// 取不到值的占位符**原样留在 URL 里**，并出现在返回的 `missing` 里。值是空串或只有空白时
-/// 同样按「取不到」处理：路径参数占的是一段路径，替换成空串只会把路径截断。
+/// 取不到值的占位符**原样留在 URL 里**，并出现在返回的 `missing` 里。值是空串、只有空白，
+/// 或正好是 `.` / `..` 时同样按「取不到」处理：路径参数占的是一段路径，替换成空串只会把
+/// 路径截断；点段会在 URL 解析时被规范化掉（`.` 删除当前段，`..` 退到父目录），把请求
+/// 送到另一条路径上。
 ///
 /// 返回值第一项是替换后的 URL，第二项是取不到值的占位符名（按首次出现去重）。
 pub fn substitute(url: &str, values: &[(String, String)]) -> (String, Vec<String>) {
@@ -155,7 +157,9 @@ pub fn substitute(url: &str, values: &[(String, String)]) -> (String, Vec<String
     for (name, from, to) in &found {
         out.push_str(&scope[cursor..*from]);
         match values.iter().find(|(k, _)| k == name) {
-            Some((_, value)) if !value.trim().is_empty() => {
+            Some((_, value))
+                if !value.trim().is_empty() && !matches!(value.as_str(), "." | "..") =>
+            {
                 out.push_str(&percent_encode(value));
             }
             _ => {

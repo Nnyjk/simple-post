@@ -200,3 +200,18 @@ fn unknown_node_is_not_found() {
     let err = db::with_conn(&pool, |c| chain(c, "nope")).unwrap_err();
     assert!(matches!(err, crate::error::AppError::NotFound(_)));
 }
+
+#[test]
+fn a_database_failure_during_chain_is_propagated() {
+    let (pool, dir) = db::test_helpers::fresh_empty_pool();
+    {
+        let conn = rusqlite::Connection::open(dir.join("store.db")).expect("open");
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE nodes;")
+            .expect("drop nodes");
+    }
+    let err = db::with_conn(&pool, |c| chain(c, "missing")).unwrap_err();
+    assert!(
+        matches!(err, crate::error::AppError::Sqlite(_)),
+        "db failure must not be reported as NotFound: {err:?}"
+    );
+}

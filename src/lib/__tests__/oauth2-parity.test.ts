@@ -66,11 +66,11 @@ function token(c: ParityCase): OAuth2TokenResult {
 }
 
 describe('OAuth2 token 的注入与 Rust 侧一致', () => {
-  it('样本恰好 13 条', () => {
+  it('样本恰好 15 条', () => {
     assert.equal(
       FIXTURE.cases.length,
-      13,
-      '注入样本必须恰好 13 条：条数变了说明夹具动了，两侧读取器都得跟着看',
+      15,
+      '注入样本必须恰好 15 条：条数变了说明夹具动了，两侧读取器都得跟着看',
     );
   });
 
@@ -103,6 +103,8 @@ describe('样本覆盖住了注入规则的每一条', () => {
     'query 档的参数名带首尾空白时按原值当参数名',
     'query 档的 token 值按查询串的字符集编码',
     'query 档的参数名也按查询串的字符集编码',
+    'query 档把 token 插到已有查询串与片段之前',
+    'query 档在只有片段时仍先起查询串并保留片段',
   ];
 
   for (const one of needed) {

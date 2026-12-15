@@ -225,6 +225,29 @@ async fn a_saved_implicit_token_is_reused_instead_of_refetched() {
     assert_eq!(again.access_token, "AT-IMPLICIT");
 }
 
+#[test]
+fn a_manual_token_with_negative_or_overflowing_expires_in_keeps_expiry_unknown() {
+    let pool = fresh_pool();
+    let cfg = OAuth2Auth {
+        grant_type: OAuth2GrantType::Implicit,
+        authorization_url: "https://idp.example.com/authorize".into(),
+        ..OAuth2Auth::default()
+    };
+    for raw in [
+        "http://app/cb#access_token=AT-1&expires_in=-5",
+        "http://app/cb#access_token=AT-1&expires_in=9223372036854775807",
+    ] {
+        let token = save_manual(
+            &pool,
+            &cfg,
+            &OAuth2ManualToken { pasted: raw.into() },
+            &HashMap::new(),
+        )
+        .expect("保存手动 token");
+        assert_eq!(token.expires_at, None, "raw={raw}");
+    }
+}
+
 #[tokio::test]
 async fn implicit_without_a_saved_token_says_what_to_do_instead_of_hanging() {
     let pool = fresh_pool();

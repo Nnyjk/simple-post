@@ -82,13 +82,29 @@ export function isAbsoluteRewriteTarget(to: string): boolean {
 }
 
 /**
+ * 目标是不是可以安全拼在路径段里的值：空串（仅去掉前缀）或以单个 `/` 开头的路径，
+ * 且不含查询串/片段分隔符、反斜杠或控制字符（与 Rust `is_control` 的 Cc 范围一致）。
+ */
+function isSafeRewriteTarget(to: string): boolean {
+  if (to === '') return true;
+  if (!to.startsWith('/') || to.startsWith('//')) return false;
+  for (const ch of to) {
+    if (ch === '?' || ch === '#' || ch === '\\') return false;
+    const code = ch.codePointAt(0) ?? 0;
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return false;
+  }
+  return true;
+}
+
+/**
  * 单条规则对 URL 的改写结果；不命中返回 `null`。
  *
  * 规则只作用在路径上：主机与查询串一概不动。模块地址自带的路径段不参与匹配。
  *
  * - `from` 去掉首尾空白之后为空 → `null`（没有起点就没有规则）。
- * - `to` 是绝对地址 → `null`。改写只准改路径，不准把请求挪到另一个主机上去——那会把
- *   请求里的凭据发到别处。
+ * - `to` 不是安全路径目标 → `null`。安全目标要么为空串（只去掉前缀），要么以**单个**
+ *   `/` 开头，且不含 `?` / `#` / `\` 或控制字符。改成相对路径或带 query/fragment 的
+ *   目标会把请求挪到别的主机、或在路径里注入查询串/片段。
  * - `from` 去掉尾部所有 `/`；起点就是 `/` 时它指的是**路径根**，整条路径换到 `to` 底下。
  * - 路径以 `from` 开头，**且**其后紧跟的那一位是 `/`（或路径恰好等于 `from`）→ 换成
  *   `to` + 其余部分。边界这一条是必需的：没有它，`/api/air` 会命中 `/api/airplane`。
@@ -103,19 +119,25 @@ export function tryApplyRewrite(url: string, rule: RewriteRule): string | null {
   const fromRaw = rule.from.trim();
   if (fromRaw === '') return null;
   const to = rule.to.trim();
-  if (isAbsoluteRewriteTarget(to)) return null;
+  if (!isSafeRewriteTarget(to)) return null;
 
   const { head, path, tail } = splitUrl(url);
   const from = fromRaw.replace(/\/+$/, '');
+  let newPath: string;
   if (from === '') {
     // 起点是路径根：整条路径换到目标底下。两边各自带的那道斜杠都要留着，
     // 故这里是直接相接（`/gateway` + `/api/air/list`）。
-    return head + to + path + tail;
+    newPath = to + path;
+  } else {
+    if (!path.startsWith(from)) return null;
+    const rest = path.slice(from.length);
+    if (rest !== '' && !rest.startsWith('/')) return null;
+    newPath = to + rest;
   }
-  if (!path.startsWith(from)) return null;
-  const rest = path.slice(from.length);
-  if (rest !== '' && !rest.startsWith('/')) return null;
-  return head + to + rest + tail;
+  const candidate = head + newPath + tail;
+  // 改写只准改路径：拼接后的 authority 必须与原 URL 逐字节一致。
+  if (splitUrl(candidate).head !== head) return null;
+  return candidate;
 }
 
 /**
@@ -160,6 +182,10 @@ export function validateRewriteRules(rules: readonly RewriteRule[]): RewriteVali
     }
     if (isAbsoluteRewriteTarget(rule.to)) {
       errorsByIndex[index] = '目标不能包含协议或主机地址（仅改写路径）';
+      return;
+    }
+    if (!isSafeRewriteTarget(rule.to.trim())) {
+      errorsByIndex[index] = '目标必须为空或以单个 / 开头的路径，且不能包含查询串、片段或反斜杠';
       return;
     }
     const key = normalizeRewriteFrom(rule.from);

@@ -149,6 +149,7 @@ fn every_scan_case_finds_the_same_names() {
             path_params: &case.parts.path_params,
             headers: &case.parts.headers,
             body: &case.parts.body,
+            graphql: None,
             auth: &case.parts.auth,
         };
         let mut got = list_names(&parts);
