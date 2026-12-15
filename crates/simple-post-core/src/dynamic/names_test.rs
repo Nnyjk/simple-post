@@ -5,7 +5,7 @@
 //! 的那一段里的标记不算数。
 
 use super::{list_names, TemplateParts};
-use crate::domain::{AuthConfig, RequestBody};
+use crate::domain::{AuthConfig, GraphQlRequest, RequestBody};
 
 /// 一份只带地址的模板：其余各段都是空的，故扫出来的名字只可能来自那两段地址。
 fn parts<'a>(
@@ -21,6 +21,7 @@ fn parts<'a>(
         path_params: &[],
         headers: &[],
         body,
+        graphql: None,
         auth,
     }
 }
@@ -84,5 +85,36 @@ fn the_base_url_and_the_path_contribute_their_own_names() {
         list_names(&parts),
         vec!["host".to_string(), "token".to_string()],
         "两段地址各自的名字都要扫出来"
+    );
+}
+
+/// GraphQL 的 query 与 variables 都会被 `{{var}}` 替换，故它们都算被引用；
+/// `operationName` 与普通 body 不参与替换，不触发取数。
+#[test]
+fn graphql_query_and_variables_are_scanned_instead_of_the_body() {
+    let body = RequestBody {
+        content: "{{bodyVar}}".into(),
+        ..Default::default()
+    };
+    let auth = AuthConfig::default();
+    let graphql = GraphQlRequest {
+        query: "query($id: ID!) { user(id: {{userId}}) { name } }".into(),
+        variables: r#"{"token":"{{token}}"}"#.into(),
+        operation_name: Some("{{operationVar}}".into()),
+    };
+    let parts = TemplateParts {
+        base_url: "https://{{host}}",
+        url: "/graphql/{{pathVar}}",
+        params: &[],
+        path_params: &[],
+        headers: &[],
+        body: &body,
+        graphql: Some(&graphql),
+        auth: &auth,
+    };
+    assert_eq!(
+        list_names(&parts),
+        vec!["host", "pathVar", "userId", "token"],
+        "GraphQL 的 query / variables 要扫描，普通 body 与 operationName 不扫"
     );
 }

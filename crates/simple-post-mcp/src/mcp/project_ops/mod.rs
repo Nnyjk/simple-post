@@ -18,6 +18,8 @@
 //! 因此稳定。调用方仍是 `use crate::mcp::project_ops::*` 再取 `table()`。
 
 use serde::Deserialize;
+use simple_post_core::domain::{ResourceNode, ResourceNodeType};
+use simple_post_core::error::AppError;
 
 use crate::mcp::ToolEntry;
 
@@ -28,6 +30,51 @@ pub(crate) mod endpoint;
 pub(super) mod module;
 pub(super) mod project;
 pub(super) mod spec;
+
+/// 节点型工具在写/删之前核对自己的目标语义。
+///
+/// 节点的 `kind` 决定它下面挂着什么；拿错 id 去删/改会作用到整棵子树或另一类资源，
+/// 所以在权限检查与任何写入之前先返回 `Validation`。
+pub(super) fn require_node_kind(
+    tool: &str,
+    node: &ResourceNode,
+    expected: &[ResourceNodeType],
+) -> Result<(), AppError> {
+    if expected.contains(&node.kind) {
+        return Ok(());
+    }
+    let expected = expected
+        .iter()
+        .map(ResourceNodeType::as_str)
+        .collect::<Vec<_>>()
+        .join(" or ");
+    Err(AppError::Validation(format!(
+        "{tool}: node '{}' is a {}, expected {expected}",
+        node.id,
+        node.kind.as_str()
+    )))
+}
+
+/// 手工解析的 patch 与 schema 的 `additionalProperties: false` 对齐：不认识的键
+/// 必须报错，不能被静默忽略。
+pub(super) fn reject_unknown_patch_fields(
+    tool: &str,
+    patch: &serde_json::Value,
+    known: &[&str],
+) -> Result<(), AppError> {
+    let Some(map) = patch.as_object() else {
+        return Ok(());
+    };
+    for key in map.keys() {
+        if !known.contains(&key.as_str()) {
+            return Err(AppError::Validation(format!(
+                "{tool}: unknown patch field '{key}'; accepted fields: {}",
+                known.join(", ")
+            )));
+        }
+    }
+    Ok(())
+}
 
 // =========================================================================
 // 跨子模块共用的 Args 形状

@@ -200,3 +200,134 @@ fn output_is_clamped_on_a_char_boundary() {
     assert_eq!(clamped.len(), OUTPUT_LIMIT_BYTES - OUTPUT_LIMIT_BYTES % 3);
     assert!(clamped.chars().all(|ch| ch == '中'));
 }
+
+fn pid_alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|status| status.success())
+            .unwrap_or(false)
+    }
+    #[cfg(windows)]
+    {
+        let output = std::process::Command::new("tasklist")
+            .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
+            .output()
+            .expect("tasklist runs");
+        String::from_utf8_lossy(&output.stdout).contains(&format!("\"{pid}\""))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+async fn wait_for_pid_file(path: &std::path::Path, timeout: Duration) -> Option<u32> {
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                return Some(pid);
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[cfg(windows)]
+fn encode_powershell(script: &str) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes: Vec<u8> = script
+        .encode_utf16()
+        .flat_map(|ch| ch.to_le_bytes())
+        .collect();
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        out.push(TABLE[(n >> 18) as usize & 63] as char);
+        out.push(TABLE[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[(n >> 6) as usize & 63] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[n as usize & 63] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+#[tokio::test]
+async fn a_timed_out_update_terminates_grandchildren_too() {
+    let dir = std::env::temp_dir().join(format!("simple-post-update-tree-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let pid_file = dir.join("grandchild.pid");
+
+    let command = if cfg!(windows) {
+        // 经 cmd /C 的命令里带双引号会被转义坏，故用 -EncodedCommand 传整段脚本。
+        let script = format!(
+            "$p = Start-Process -FilePath \"powershell\" -ArgumentList \"-NoProfile\",\"-Command\",\"Start-Sleep -Seconds 30\" -WindowStyle Hidden -PassThru\n\
+             Set-Content -Path \"{}\" -Value $p.Id\n\
+             Start-Sleep -Seconds 30\n",
+            pid_file.display()
+        );
+        format!(
+            "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}",
+            encode_powershell(&script)
+        )
+    } else {
+        let script = dir.join("hang.sh");
+        std::fs::write(
+            &script,
+            format!("sleep 30 &\necho $! > \"{}\"\nwait\n", pid_file.display()),
+        )
+        .expect("write script");
+        format!("sh \"{}\"", script.display())
+    };
+
+    let timeout_ms = if cfg!(windows) { 10_000 } else { 2000 };
+    let timeout = Duration::from_millis(timeout_ms);
+    let task = tokio::spawn(async move { run_for(&command, timeout).await });
+
+    let grandchild = wait_for_pid_file(
+        &pid_file,
+        Duration::from_millis(timeout_ms.saturating_sub(300)),
+    )
+    .await
+    .expect("grandchild pid must be recorded before the timeout");
+
+    let result = task.await.expect("join update run");
+    assert_eq!(result.exit_code, -1);
+    assert!(
+        result.stderr.contains("没有结束"),
+        "stderr: {:?}",
+        result.stderr
+    );
+
+    let mut dead = false;
+    for _ in 0..40 {
+        if !pid_alive(grandchild) {
+            dead = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        dead,
+        "grandchild pid {grandchild} survived the update timeout"
+    );
+}

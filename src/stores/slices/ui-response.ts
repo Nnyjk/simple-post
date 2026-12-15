@@ -208,9 +208,10 @@ export interface UiResponseActions {
    */
   setUploadProgress: (tabId: string, progress: TabUploadProgress | null) => void;
   /**
-   * 把某个标签的那份响应**搬**到另一个标签下。草稿接口保存后会换成新 id 的标签：
-   * `saveDraftEndpoint` 先关掉草稿标签，再按新 id 开一个接口标签，而标签 id 就是响应的键。
-   * 故保存时要把那份响应搬过去，否则用户刚发出来的那次响应在保存之后就没了。
+   * 把某个标签的那份运行态**搬**到另一个标签下。草稿接口保存后会换成新 id 的标签：
+   * `saveDraftEndpoint` 先关掉草稿标签，再按新 id 开一个接口标签，而标签 id 就是这些表的键。
+   * 故保存时要把当前响应、发送历史与已存示例一起搬过去，否则用户刚发出来（或草稿期间攒下）
+   * 的内容在保存之后就没了。
    */
   moveResponse: (fromTabId: string, toTabId: string) => void;
 }
@@ -449,11 +450,34 @@ export const createUiResponse: StateCreator<AppState, [], [], UiResponse> = (set
     }),
   moveResponse: (fromTabId, toTabId) =>
     set((s) => {
-      const moved = s.lastResponses[fromTabId];
-      if (!moved) return {};
-      const next = { ...s.lastResponses };
-      delete next[fromTabId];
-      next[toTabId] = moved;
-      return { lastResponses: next };
+      if (fromTabId === toTabId) return {};
+      const patch: Partial<UiResponseState> = {};
+      const movedResponse = s.lastResponses[fromTabId];
+      if (movedResponse) {
+        const next = { ...s.lastResponses };
+        delete next[fromTabId];
+        next[toTabId] = movedResponse;
+        patch.lastResponses = next;
+      }
+      const movedHistory = s.responseHistory[fromTabId];
+      if (movedHistory) {
+        const next = { ...s.responseHistory };
+        delete next[fromTabId];
+        next[toTabId] = [
+          ...(next[toTabId] ?? []),
+          ...movedHistory.map((entry) =>
+            entry.endpointId === fromTabId ? { ...entry, endpointId: toTabId } : entry,
+          ),
+        ];
+        patch.responseHistory = next;
+      }
+      const movedExamples = s.responseExamples[fromTabId];
+      if (movedExamples) {
+        const next = { ...s.responseExamples };
+        delete next[fromTabId];
+        next[toTabId] = [...(next[toTabId] ?? []), ...movedExamples];
+        patch.responseExamples = next;
+      }
+      return patch;
     }),
 });

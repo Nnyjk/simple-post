@@ -56,15 +56,9 @@ pub(super) fn store(
 /// IdP 没给 `expires_in` 时这是唯一可行的判断。
 pub(super) fn is_expired(token: &OAuth2Token) -> bool {
     match token.expires_at {
-        Some(at) => unix_secs() + EXPIRY_SKEW_SECS >= at,
+        Some(at) => unix_secs().saturating_add(EXPIRY_SKEW_SECS) >= at,
         None => false,
     }
-}
-
-/// 「这次是不是刚取来的」——给 [`super::resolve`] 的 `refreshed` 标记用：命中缓存时它该是
-/// `false`，否则 UI 会把一个两小时前的 token 说成刚刷新。
-pub(super) fn is_fresh(token: &OAuth2Token) -> bool {
-    unix_secs().saturating_sub(token.obtained_at) < 5
 }
 
 pub(crate) fn unix_secs() -> i64 {

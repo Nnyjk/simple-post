@@ -2,6 +2,8 @@
 //!
 //! 两边必须一致，否则屏幕上的预览与真正发出去的请求描述的是两个 URL。
 
+use std::collections::HashMap;
+
 use simple_post_core::domain::{EndpointDetail, Environment, RewriteRule};
 // -------------------------------------------------------------------------
 // base URL 解析 —— 对应 src/lib/url.ts::resolveEndpointBaseUrl
@@ -120,6 +122,44 @@ pub fn join_base_url(base_url: &str, path: &str) -> String {
     } else {
         format!("{trimmed_base}/{path}")
     }
+}
+
+/// 带变量池的拼接：前导占位符解析出来是绝对地址（`{{baseUrl}}/users` 且 `baseUrl` 以
+/// `scheme://` 或 `//` 开头）时，它自己就是主机，不能再拼到模块 base URL 后面。
+///
+/// 与 `src/lib/http-build/prepare.ts` 的前导占位符守卫同一套判据：变量缺失或解析成相对
+/// 路径（如 `/api`）时仍按原规则拼接，故既有 `{{var}}/users` + `var=/api` 语义不变。
+pub fn join_base_url_in(base_url: &str, path: &str, vars: &HashMap<String, String>) -> String {
+    if leading_placeholder_is_absolute(path, vars) {
+        return path.to_string();
+    }
+    join_base_url(base_url, path)
+}
+
+/// 路径以一个 `{{var}}` 开头、后接 authority 终点（结束、`/`、`?`、`#` 或非 `://` 的端口），
+/// 且变量池里该变量是绝对地址。
+fn leading_placeholder_is_absolute(path: &str, vars: &HashMap<String, String>) -> bool {
+    let Some(rest) = path.strip_prefix("{{") else {
+        return false;
+    };
+    let Some(close) = rest.find("}}") else {
+        return false;
+    };
+    let name = &rest[..close];
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        return false;
+    }
+    let after = &rest[close + 2..];
+    let authority_tail = after.is_empty()
+        || matches!(after.as_bytes().first(), Some(b'/' | b'?' | b'#'))
+        || (after.starts_with(':') && !after.starts_with("://"));
+    if !authority_tail {
+        return false;
+    }
+    let Some(value) = vars.get(name) else {
+        return false;
+    };
+    value.starts_with("//") || scheme_prefix_len(value).is_some()
 }
 
 fn has_scheme(s: &str) -> bool {

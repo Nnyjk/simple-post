@@ -26,8 +26,54 @@ import type { EndpointDetail } from '@/types/domain';
 import { uid } from '@/lib/utils';
 import type { AppState } from '../app-store';
 import { DRAFT_ID_PREFIX, UNTITLED_ENDPOINT_NAME } from '../store-types';
-import type { DraftEndpoint } from '../store-types';
+import type { DraftEndpoint, EndpointDraft } from '../store-types';
 import { draftToPatch } from './crud-helpers';
+
+/** 保存期间改动过、但 `EndpointDraft` 能承接的字段（`baseUrlOverride` 不在请求配置草稿里）。 */
+const PENDING_DRAFT_KEYS = [
+  'url',
+  'method',
+  'protocol',
+  'graphql',
+  'params',
+  'pathParams',
+  'headers',
+  'body',
+  'auth',
+  'responses',
+  'docs',
+  'tags',
+  'preRequestScript',
+  'testScript',
+  'tls',
+] as const;
+
+/** 把 `detail` 补丁里属于请求配置草稿的那部分挑出来；补写失败时留作新接口的待保存编辑。 */
+function pendingDraftFrom(patch: Partial<EndpointDetail>): Partial<EndpointDraft> {
+  const out: Partial<EndpointDraft> = {};
+  const target = out as unknown as Record<string, unknown>;
+  for (const key of PENDING_DRAFT_KEYS) {
+    const value = patch[key as keyof EndpointDetail];
+    if (value !== undefined) target[key] = value;
+  }
+  return out;
+}
+
+/** 草稿两半合并成一次 `detail` 写入的形状。保存前后各读一次，用来找出保存期间的编辑。 */
+function draftDetail(
+  draft: DraftEndpoint,
+  pending: EndpointDraft | undefined,
+): Partial<Omit<EndpointDetail, 'nodeId'>> {
+  return {
+    method: draft.method,
+    url: draft.url,
+    auth: draft.auth,
+    baseUrlOverride: draft.baseUrlOverride,
+    tags: draft.tags,
+    docs: draft.docs,
+    ...(pending ? draftToPatch(pending) : {}),
+  };
+}
 
 export interface UiDraftEndpointsState {
   /**
@@ -73,125 +119,167 @@ export type UiDraftEndpoints = UiDraftEndpointsState & UiDraftEndpointsActions;
 export const createUiDraftEndpoints: StateCreator<AppState, [], [], UiDraftEndpoints> = (
   set,
   get,
-) => ({
-  draftEndpoints: {},
-  draftSaveError: null,
+) => {
+  /**
+   * 正在保存的草稿：双击保存（或脏关闭与按钮同时触发）必须落到同一个 Promise 上，
+   * 否则两次 `nodes_create` 会落成两条接口。失败结束后删掉条目，重试才真的会再发一次。
+   */
+  const savingDrafts = new Map<string, Promise<string | null>>();
 
-  createEndpointDraft: (parentId) => {
-    const state = get();
-    const parent = state.nodes.find((n) => n.id === parentId);
-    const id = `${DRAFT_ID_PREFIX}${uid()}`;
-    const draft: DraftEndpoint = {
-      id,
-      parentId,
-      // 父节点还没加载进来时退回活动项目，让这种草稿也知道自己最终会落在哪。
-      rootId: parent?.rootId ?? state.activeProjectId,
-      name: UNTITLED_ENDPOINT_NAME,
-      description: '',
-      // 与 `blankDetail` 本该写的默认值相同，故一个一次都没编辑就被保存的草稿产出的是逐字节相同的 endpoint。
-      method: 'GET',
-      url: '',
-      auth: { kind: 'none' },
-      baseUrlOverride: null,
-      tags: [],
-      docs: '',
-      createdAt: Date.now(),
-    };
-    set((s) => ({
-      draftEndpoints: { ...s.draftEndpoints, [id]: draft },
-      // 从存在那一刻起就是脏的。草稿在数据库里没有行，也无法从别处恢复，故让它保持干净会让
-      // 「关闭已保存」——一个它全部的承诺就是只关掉那些没有可失之物的动作——丢掉用户再也拿不
-      // 回来的工作。
-      dirtyTabIds: new Set(s.dirtyTabIds).add(id),
-    }));
-    state.openTab('endpoint-draft', id);
-    // 草稿没有树行，故树里没有可高亮的行。把「当前接口」清空，别让它停在**另一个**接口上：
-    // 树的高亮与标签条的激活各说各话时，用户看到的是「新建完却停在已有的那个同名接口」。
-    get().setActiveEndpoint(null);
-    return id;
-  },
+  return {
+    draftEndpoints: {},
+    draftSaveError: null,
 
-  updateDraftEndpoint: (draftId, patch) =>
-    set((s) => {
-      const current = s.draftEndpoints[draftId];
-      // 未知 id：`updateDraftEndpoint` 静默空操作。编辑器可能在标签关闭之后才发出补丁（debounce、
-      // blur、某个异步保存完成），在这里抛错会把它本该更新的那个标签弄崩。
-      if (!current) return {};
-      return { draftEndpoints: { ...s.draftEndpoints, [draftId]: { ...current, ...patch } } };
-    }),
+    createEndpointDraft: (parentId) => {
+      const state = get();
+      const parent = state.nodes.find((n) => n.id === parentId);
+      const id = `${DRAFT_ID_PREFIX}${uid()}`;
+      const draft: DraftEndpoint = {
+        id,
+        parentId,
+        // 父节点还没加载进来时退回活动项目，让这种草稿也知道自己最终会落在哪。
+        rootId: parent?.rootId ?? state.activeProjectId,
+        name: UNTITLED_ENDPOINT_NAME,
+        description: '',
+        // 与 `blankDetail` 本该写的默认值相同，故一个一次都没编辑就被保存的草稿产出的是逐字节相同的 endpoint。
+        method: 'GET',
+        url: '',
+        auth: { kind: 'none' },
+        baseUrlOverride: null,
+        tags: [],
+        docs: '',
+        createdAt: Date.now(),
+      };
+      set((s) => ({
+        draftEndpoints: { ...s.draftEndpoints, [id]: draft },
+        // 从存在那一刻起就是脏的。草稿在数据库里没有行，也无法从别处恢复，故让它保持干净会让
+        // 「关闭已保存」——一个它全部的承诺就是只关掉那些没有可失之物的动作——丢掉用户再也拿不
+        // 回来的工作。
+        dirtyTabIds: new Set(s.dirtyTabIds).add(id),
+      }));
+      state.openTab('endpoint-draft', id);
+      // 草稿没有树行，故树里没有可高亮的行。把「当前接口」清空，别让它停在**另一个**接口上：
+      // 树的高亮与标签条的激活各说各话时，用户看到的是「新建完却停在已有的那个同名接口」。
+      get().setActiveEndpoint(null);
+      return id;
+    },
 
-  discardDraftEndpoint: (draftId) =>
-    set((s) => {
-      const hasDraft = draftId in s.draftEndpoints;
-      const hasPatch = draftId in s.endpointDrafts;
-      const isDirty = s.dirtyTabIds.has(draftId);
-      if (!hasDraft && !hasPatch && !isDirty) return {};
-      const draftEndpoints = { ...s.draftEndpoints };
-      delete draftEndpoints[draftId];
-      // 请求配置的编辑也挂在草稿 id 下，而 id 从不复用——把它们留在原地是泄漏，不是缓存。
-      const endpointDrafts = { ...s.endpointDrafts };
-      delete endpointDrafts[draftId];
-      const dirtyTabIds = new Set(s.dirtyTabIds);
-      dirtyTabIds.delete(draftId);
-      return { draftEndpoints, endpointDrafts, dirtyTabIds };
-    }),
+    updateDraftEndpoint: (draftId, patch) =>
+      set((s) => {
+        const current = s.draftEndpoints[draftId];
+        // 未知 id：`updateDraftEndpoint` 静默空操作。编辑器可能在标签关闭之后才发出补丁（debounce、
+        // blur、某个异步保存完成），在这里抛错会把它本该更新的那个标签弄崩。
+        if (!current) return {};
+        return { draftEndpoints: { ...s.draftEndpoints, [draftId]: { ...current, ...patch } } };
+      }),
 
-  saveDraftEndpoint: async (draftId) => {
-    const state = get();
-    const draft = state.draftEndpoints[draftId];
-    if (!draft) return null;
+    discardDraftEndpoint: (draftId) =>
+      set((s) => {
+        const hasDraft = draftId in s.draftEndpoints;
+        const hasPatch = draftId in s.endpointDrafts;
+        const isDirty = s.dirtyTabIds.has(draftId);
+        if (!hasDraft && !hasPatch && !isDirty) return {};
+        const draftEndpoints = { ...s.draftEndpoints };
+        delete draftEndpoints[draftId];
+        // 请求配置的编辑也挂在草稿 id 下，而 id 从不复用——把它们留在原地是泄漏，不是缓存。
+        const endpointDrafts = { ...s.endpointDrafts };
+        delete endpointDrafts[draftId];
+        const dirtyTabIds = new Set(s.dirtyTabIds);
+        dirtyTabIds.delete(draftId);
+        return { draftEndpoints, endpointDrafts, dirtyTabIds };
+      }),
 
-    // 在丢弃**之前**读待保存的请求配置编辑：它们以草稿 id 作键，而 `discardDraftEndpoint` 会把它们一起丢掉。
-    const pending = state.endpointDrafts[draftId];
+    saveDraftEndpoint: (draftId) => {
+      const inFlight = savingDrafts.get(draftId);
+      if (inFlight) return inFlight;
 
-    // 先文档字段，再把补丁盖在上面。重叠处（url / method / auth / docs / tags）以补丁为准，
-    // 因为那是文档副本变陈旧期间测试器一直在写的东西，且它还是 params / headers / body 的唯一来源。
-    const detail: Partial<Omit<EndpointDetail, 'nodeId'>> = {
-      method: draft.method,
-      url: draft.url,
-      auth: draft.auth,
-      baseUrlOverride: draft.baseUrlOverride,
-      tags: draft.tags,
-      docs: draft.docs,
-      ...(pending ? draftToPatch(pending) : {}),
-    };
+      const task = (async (): Promise<string | null> => {
+        const state = get();
+        const draft = state.draftEndpoints[draftId];
+        if (!draft) return null;
 
-    set({ draftSaveError: null });
-    // 刻意不带 `rootId`：`nodes_create` 从父节点推导它，而 `db::nodes::create` 会**拒绝**一个与
-    // 父节点不一致的值。重放草稿出生时拍下的快照会把「我编辑期间父节点被搬走了」——在可拖放的
-    // 树里这是常事——变成一次硬校验失败。
-    const endpointId = await state.addNode({
-      parentId: draft.parentId,
-      kind: 'endpoint',
-      // 用户从未起名的草稿不该以空名字落盘。
-      name: draft.name.trim() || UNTITLED_ENDPOINT_NAME,
-      description: draft.description,
-      detail,
-    });
+        // 在丢弃**之前**读待保存的请求配置编辑：它们以草稿 id 作键，而 `discardDraftEndpoint` 会把它们一起丢掉。
+        const pending = state.endpointDrafts[draftId];
+        const submittedDetail = draftDetail(draft, pending);
+        const submittedName = draft.name.trim() || UNTITLED_ENDPOINT_NAME;
 
-    if (!endpointId) {
-      // 一切原样保留：草稿、标签、待保存的编辑。`addNode` 已经记下了真正的错误——它返回 null 而不是重新抛出。
-      set({ draftSaveError: '接口草稿保存失败，请重试' });
-      return null;
-    }
+        set({ draftSaveError: null });
+        // 刻意不带 `rootId`：`nodes_create` 从父节点推导它，而 `db::nodes::create` 会**拒绝**一个与
+        // 父节点不一致的值。重放草稿出生时拍下的快照会把「我编辑期间父节点被搬走了」——在可拖放的
+        // 树里这是常事——变成一次硬校验失败。
+        const endpointId = await state.addNode({
+          parentId: draft.parentId,
+          kind: 'endpoint',
+          // 用户从未起名的草稿不该以空名字落盘。
+          name: submittedName,
+          description: draft.description,
+          detail: submittedDetail,
+        });
 
-    // 顺序有意义。先丢弃，这样即使后面某一步抛错草稿也已经没了；再把标签换过去。最后才打开
-    // endpoint 标签，意味着被 `closeTab` 退役的是草稿标签，而它对 `activeTabId` 的邻居回退会
-    // 立刻被覆盖。
-    //
-    // `pending` 刻意**不**带过去。它已经合并进 `detail`，那就是这次写入的全部内容，故在新 id
-    // 下重新种一遍会重建一个本该已经结束的状态：标签上挂一个 `•`、「关闭已保存」不肯关它。
-    // 已保存 endpoint 的标签是干净的——见 `HttpTester` 自己的 `handleSave`。
-    //
-    // 那次发送的响应挂在草稿标签下，而保存后标签换成新 id 的接口标签：把它搬过去，否则用户刚
-    // 发出来的那次响应在保存之后就没了。
-    get().moveResponse(draftId, endpointId);
-    get().discardDraftEndpoint(draftId);
-    get().closeTab(draftId);
-    // 用 setActiveEndpoint 收尾：它把「当前接口」指向新行，并打开、激活它的标签。分开写这两处必然漏掉
-    // 其中一处，而漏掉的那一处正是树——树的高亮读的是 `activeEndpointId`，标签条读的是
-    // `activeTabId`，两处不同步时树与标签条会指向两个不同的接口。
-    get().setActiveEndpoint(endpointId);
-    return endpointId;
-  },
-});
+        if (!endpointId) {
+          // 一切原样保留：草稿、标签、待保存的编辑。`addNode` 已经记下了真正的错误——它返回 null 而不是重新抛出。
+          set({ draftSaveError: '接口草稿保存失败，请重试' });
+          return null;
+        }
+
+        // 写库期间用户可能又改了草稿或请求配置。它们不在刚提交的 `detail` 里，故保存成功后
+        // 要补写到新接口上；否则 `discardDraftEndpoint` 会把这些编辑一起清掉。
+        const latest = get();
+        const latestDraft = latest.draftEndpoints[draftId];
+        const latestPending = latest.endpointDrafts[draftId];
+        let nodePatch: { name?: string; description?: string } | null = null;
+        let detailPatch: Partial<EndpointDetail> | null = null;
+        if (latestDraft && (latestDraft !== draft || latestPending !== pending)) {
+          const base = submittedDetail as Record<string, unknown>;
+          const later = draftDetail(latestDraft, latestPending) as Record<string, unknown>;
+          const changed: Record<string, unknown> = {};
+          for (const [key, value] of Object.entries(later)) {
+            if (value !== undefined && value !== base[key]) changed[key] = value;
+          }
+          if (Object.keys(changed).length > 0) detailPatch = changed as Partial<EndpointDetail>;
+          const latestName = latestDraft.name.trim() || UNTITLED_ENDPOINT_NAME;
+          if (latestName !== submittedName || latestDraft.description !== draft.description) {
+            nodePatch = {
+              ...(latestName !== submittedName ? { name: latestName } : {}),
+              ...(latestDraft.description !== draft.description
+                ? { description: latestDraft.description }
+                : {}),
+            };
+          }
+        }
+
+        // 顺序有意义。先把挂在草稿标签下的响应/历史/示例搬到新 id；再打开并激活新接口的标签，
+        // 然后才丢弃草稿、关掉草稿标签。反过来（先丢草稿或先关标签）会让活动标签短暂指向一个
+        // 没有草稿的 draft 标签；关闭时的邻居回退也会先写一次 `activeEndpointId`，再被覆盖。
+        get().moveResponse(draftId, endpointId);
+        get().setActiveEndpoint(endpointId);
+        get().discardDraftEndpoint(draftId);
+        get().closeTab(draftId);
+
+        // 保存期间的编辑按顺序补写。失败时把它们放回新接口的待保存草稿，不静默丢掉。
+        if (nodePatch) await get().updateNode(endpointId, nodePatch);
+        if (detailPatch) {
+          const rejected = await get().updateEndpointDetail(endpointId, detailPatch);
+          if (rejected !== null) {
+            const pendingPatch = pendingDraftFrom(detailPatch);
+            set((s) => ({
+              endpointDrafts: {
+                ...s.endpointDrafts,
+                [endpointId]: { ...s.endpointDrafts[endpointId], ...pendingPatch },
+              },
+              dirtyTabIds: new Set(s.dirtyTabIds).add(endpointId),
+            }));
+          }
+        }
+        return endpointId;
+      })();
+
+      savingDrafts.set(draftId, task);
+      const cleanup = () => {
+        if (savingDrafts.get(draftId) === task) savingDrafts.delete(draftId);
+      };
+      void task.then(cleanup, cleanup);
+      return task;
+    },
+  };
+};

@@ -232,10 +232,10 @@ async fn tool_api_validate_endpoint(
     .flatten();
     let resolved =
         crate::variable_fill::resolve_base_url(&endpoint, env.as_ref(), module_id.as_deref());
-    let joined = crate::variable_fill::join_base_url(&resolved.base_url, &endpoint.url);
 
-    // 变量校验必须和发送侧看同一份文本：`{"id": {{id}}}` 里的占位符在发送前会被替换，
-    // 拿原始串判 JSON 合法性只会把合法模板判成坏端点。
+    // 变量池必须在拼接前算好：前导占位符解析成绝对地址（`{{baseUrl}}/users`）时它自己就是
+    // 主机，不能拼到模块 base URL 后面。变量校验也必须和发送侧看同一份文本：
+    // `{"id": {{id}}}` 里的占位符在发送前会被替换，拿原始串判 JSON 合法性只会把合法模板判成坏端点。
     let empty_vars = std::collections::HashMap::new();
     let (env_vars, disabled) = match env.as_ref() {
         Some(e) => (&e.variables, e.disabled_variables.as_slice()),
@@ -246,6 +246,7 @@ async fn tool_api_validate_endpoint(
         disabled,
         &std::collections::HashMap::new(),
     );
+    let joined = crate::variable_fill::join_base_url_in(&resolved.base_url, &endpoint.url, &vars);
 
     let issues = validate(&endpoint, &joined, &vars);
     let ok = issues.is_empty();

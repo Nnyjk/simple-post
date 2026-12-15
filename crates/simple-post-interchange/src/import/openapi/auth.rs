@@ -10,28 +10,121 @@ use super::refs::deref;
 use super::{text, Ctx, DocView};
 
 /// operation 级 `security` 覆盖文档级。空数组是显式的「不要鉴权」。
+///
+/// OpenAPI 里外层数组是 OR（任一方案满足即可），一个要求对象里的多个键是 AND。
+/// 本仓库一个接口只存得下一种鉴权，故选第一个可映射的方案；AND 的多方案与 OR 的
+/// 其余备选都会点名诊断，不静默当成唯一方案。引用了不存在的 `securityScheme`
+/// 同样出声。
 pub(super) fn auth_of(
     ctx: &mut Ctx,
     view: &DocView,
     operation: &Map<String, Value>,
     pointer: &str,
 ) -> AuthConfig {
-    let at = format!("{pointer}/security");
-    let source = operation
-        .get("security")
-        .or_else(|| view.root.get("security"));
-    let Some(Value::Array(requirements)) = source else {
+    let before = ctx.diagnostics.len();
+    let (source, at) = match operation.get("security") {
+        Some(value) => (value, format!("{pointer}/security")),
+        None => match view.root.get("security") {
+            Some(value) => (value, "/security".to_string()),
+            None => return AuthConfig::default(),
+        },
+    };
+    let Some(requirements) = source.as_array() else {
+        ctx.diagnostics.push(Diagnostic::warn(
+            &at,
+            "security 不是数组，无法确定鉴权要求，已按无鉴权导入",
+        ));
         return AuthConfig::default();
     };
-    let Some(Value::Object(first)) = requirements.first() else {
+    if requirements.is_empty() {
         return AuthConfig::default();
-    };
-    for name in first.keys() {
-        if let Some(auth) = scheme_of(ctx, view, name, &at) {
-            return auth;
+    }
+
+    let mut chosen: Option<(Option<String>, AuthConfig)> = None;
+    let mut all_names: Vec<String> = Vec::new();
+    for (i, requirement) in requirements.iter().enumerate() {
+        let req_at = format!("{at}/{i}");
+        let Some(map) = requirement.as_object() else {
+            ctx.diagnostics.push(Diagnostic::warn(
+                &req_at,
+                "security requirement 不是对象，已忽略这一项鉴权要求",
+            ));
+            continue;
+        };
+        if map.is_empty() {
+            // 空 requirement 表示允许匿名；作为一种可选方案按无鉴权导入。
+            if chosen.is_none() {
+                chosen = Some((None, AuthConfig::default()));
+            }
+            continue;
+        }
+        let names: Vec<&str> = map.keys().map(String::as_str).collect();
+        all_names.extend(names.iter().map(|name| (*name).to_string()));
+        let mut mapped: Vec<(String, AuthConfig)> = Vec::new();
+        for name in &names {
+            if let Some(auth) = scheme_of(ctx, view, name, &req_at) {
+                mapped.push(((*name).to_string(), auth));
+            }
+        }
+        if names.len() > 1 {
+            if let Some((picked, _)) = mapped.first() {
+                let dropped: Vec<String> = names
+                    .iter()
+                    .filter(|name| **name != picked.as_str())
+                    .map(|name| (*name).to_string())
+                    .collect();
+                let mut diagnostic = Diagnostic::warn(
+                    &req_at,
+                    "一个 security requirement 里的多个 scheme 是 AND 关系，本仓库一个接口只能配一种鉴权，只导入其中一个",
+                );
+                if !dropped.is_empty() {
+                    diagnostic = diagnostic.dropping(dropped.join(", "));
+                }
+                ctx.diagnostics.push(diagnostic);
+            } else {
+                ctx.diagnostics.push(Diagnostic::warn(
+                    &req_at,
+                    "一个 security requirement 里的多个 scheme 是 AND 关系，本仓库一个接口只能配一种鉴权，这一项没有可导入的方案",
+                ));
+            }
+        }
+        if chosen.is_none() {
+            if let Some((name, auth)) = mapped.into_iter().next() {
+                chosen = Some((Some(name), auth));
+            }
         }
     }
-    AuthConfig::default()
+
+    match chosen {
+        Some((picked, auth)) => {
+            if requirements.len() > 1 {
+                let mut dropped: Vec<String> = all_names
+                    .into_iter()
+                    .filter(|other| picked.as_deref() != Some(other.as_str()))
+                    .collect();
+                dropped.dedup();
+                if !dropped.is_empty() {
+                    ctx.diagnostics.push(
+                        Diagnostic::warn(
+                            &at,
+                            "security 给出多个可选方案（OR），本仓库一个接口只能导入其中一种鉴权",
+                        )
+                        .dropping(dropped.join(", ")),
+                    );
+                }
+            }
+            auth
+        }
+        None => {
+            if ctx.diagnostics.len() == before {
+                ctx.diagnostics.push(Diagnostic::warn(
+                    &at,
+                    "security 里没有可导入的鉴权方案，已按无鉴权导入",
+                ));
+            }
+            AuthConfig::default()
+        }
+    }
 }
 
 /// 一条 securityScheme → [`AuthConfig`]。映射不了返回 `None`，诊断已报在里面。
@@ -41,7 +134,19 @@ fn scheme_of(ctx: &mut Ctx, view: &DocView, name: &str, pointer: &str) -> Option
         .root
         .get("components")
         .and_then(|c| c.get("securitySchemes"))
-        .and_then(|s| s.get(name))?;
+        .and_then(|s| s.get(name));
+    let Some(raw) = raw else {
+        ctx.diagnostics.push(
+            Diagnostic::warn(
+                &at,
+                format!(
+                    "security 引用了 components.securitySchemes 里不存在的方案「{name}」，已跳过"
+                ),
+            )
+            .dropping(name.to_string()),
+        );
+        return None;
+    };
     let scheme = deref(ctx, view.root, raw, &at)?;
     let Some(scheme) = scheme.as_object() else {
         ctx.diagnostics
@@ -104,8 +209,21 @@ fn scheme_of(ctx: &mut Ctx, view: &DocView, name: &str, pointer: &str) -> Option
         }
         other => {
             ctx.diagnostics.push(
-                Diagnostic::warn(&at, "OpenID Connect 与 oauth2 的配置结构对不上，无法导入")
-                    .dropping(other.to_string()),
+                Diagnostic::warn(
+                    &at,
+                    if other.is_empty() {
+                        "securityScheme 缺失 type，无法导入".to_string()
+                    } else {
+                        format!(
+                            "securityScheme 的 type「{other}」无法导入（只支持 http 与 apiKey）"
+                        )
+                    },
+                )
+                .dropping(if other.is_empty() {
+                    "缺失 type".to_string()
+                } else {
+                    other.to_string()
+                }),
             );
             None
         }

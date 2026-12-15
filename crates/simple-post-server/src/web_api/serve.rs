@@ -16,6 +16,16 @@ pub fn normalize_password(password: Option<String>) -> Option<String> {
     password.filter(|p| !p.trim().is_empty())
 }
 
+/// 绑定非回环地址却没有口令时拒绝启动：否则 `/api/*`（含任意 URL 出站与更新执行入口）
+/// 对整个网络开放。回环地址 + 无口令仍保留本地体验。
+fn validate_bind_auth(
+    bind_addr: std::net::SocketAddr,
+    password: Option<&str>,
+) -> Result<(), AppError> {
+    crate::auth::ensure_password_for_exposure(bind_addr.ip().is_loopback(), false, password)
+        .map_err(AppError::Validation)
+}
+
 /// 绑定 TCP listener 并服务到 SIGINT/SIGTERM。
 ///
 /// `data_dir` 供 daemon supervisor 定位 SQLite 文件，必须与桌面端
@@ -41,6 +51,7 @@ pub async fn serve(
     // `SIMPLE_POST_WEB_PASSWORD` 解析成 `Some("")`。不归一的话主服务器会要求空 bearer
     // （所有请求 401），而守护进程子进程会拿空串去装鉴权——同一份配置两种行为。
     let password = normalize_password(password);
+    validate_bind_auth(bind_addr, password.as_deref())?;
     let pool = db::init(&data_dir)?;
     // 守护进程在 spawn 时从这个池读 `mcp.http_config`，使子进程命令行与设置面板一致。
     // 口令一并交给它：守护进程是 MCP 唯一的对外端点，必须和主服务器用同一道 bearer 闸。

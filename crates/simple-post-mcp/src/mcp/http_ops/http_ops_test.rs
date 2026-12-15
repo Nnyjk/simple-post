@@ -340,3 +340,42 @@ fn the_envelope_sends_the_body_once() {
         "非 JSON 正文不带 body_json：{as_text}"
     );
 }
+
+/// 二进制响应：正文走 `body_base64`，`size_bytes` 与 `truncated` 必须来自传输层响应，
+/// 不能拿空 `body` 重新算成 0。
+#[test]
+fn the_envelope_preserves_binary_body_and_real_size() {
+    use simple_post_core::http_executor::{HttpResponse, HttpResult};
+
+    let resp = HttpResponse {
+        status: 200,
+        status_text: "OK".into(),
+        duration_ms: 5,
+        size_bytes: 3,
+        headers: vec![["Content-Type".into(), "application/octet-stream".into()]],
+        request_headers: vec![],
+        body: String::new(),
+        body_base64: Some("AAEC".into()),
+        content_type: "application/octet-stream".into(),
+        method: "GET".into(),
+        url: "http://example.test/bin".into(),
+        truncated: true,
+    };
+    let result = HttpResult {
+        ok: true,
+        response: Some(resp),
+        error: None,
+    };
+    let out = build_result_envelope("GET", "http://example.test/bin", &result, None, None, None);
+    let text = match &out.content[0] {
+        crate::mcp::CallToolContent::Text { text } => text.as_str(),
+    };
+    let env: Value = serde_json::from_str(text).expect("信封是 JSON");
+    assert_eq!(env["body_base64"], json!("AAEC"), "{env}");
+    assert!(
+        env.get("body").is_none() && env.get("body_json").is_none(),
+        "二进制不再塞空的 body 字段：{env}"
+    );
+    assert_eq!(env["size_bytes"], json!(3), "{env}");
+    assert_eq!(env["truncated"], json!(true), "{env}");
+}

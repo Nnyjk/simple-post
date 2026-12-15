@@ -28,6 +28,15 @@ use simple_post_core::error::AppError;
 /// 附在「字段格式错」错误后的可读形状提示，逐字段写明 —— agent 下一步就是重发
 /// patch，不该再去猜哪个嵌套键写错了。
 fn patch_shape_hint(field: &str) -> String {
+    // 别名与规范名共用一份形状提示。
+    let field = match field {
+        "sortOrder" => "sort_order",
+        "baseUrlOverride" => "base_url_override",
+        "pathParams" => "path_params",
+        "preRequestScript" => "pre_request_script",
+        "testScript" => "test_script",
+        other => other,
+    };
     match field {
         "method" => "a string HTTP verb, e.g. \"GET\", \"POST\", \"PUT\", \
                      \"DELETE\", \"PATCH\", \"HEAD\", \"OPTIONS\" (or any RFC \
@@ -86,6 +95,28 @@ fn malformed_field(field: &str, detail: impl std::fmt::Display) -> AppError {
     }
 }
 
+/// 多词字段的 camelCase 别名：MCP 线规范拼写是 snake_case，REST 线惯用 camelCase，
+/// 两者落在同一个字段上（见 `spec::upsert::EndpointSpec` 的同一约定）。
+fn patch_alias(field: &str) -> Option<&'static str> {
+    match field {
+        "sort_order" => Some("sortOrder"),
+        "base_url_override" => Some("baseUrlOverride"),
+        "path_params" => Some("pathParams"),
+        "pre_request_script" => Some("preRequestScript"),
+        "test_script" => Some("testScript"),
+        _ => None,
+    }
+}
+
+fn patch_entry<'a, 'b>(patch_obj: &'a Value, field: &'b str) -> Option<(&'a Value, &'b str)> {
+    if let Some(raw) = patch_obj.get(field) {
+        return Some((raw, field));
+    }
+    let alias = patch_alias(field)?;
+    let raw = patch_obj.get(alias)?;
+    Some((raw, alias))
+}
+
 /// 读一个 patch 字段，保持 `double_option` 的三档语义：缺失 → `None`（不动）、
 /// `null` → `Some(None)`（清空）、有值 → `Some(Some(v))`。
 ///
@@ -94,7 +125,7 @@ pub(super) fn patch_field<T: serde::de::DeserializeOwned>(
     patch_obj: &Value,
     field: &str,
 ) -> Result<Option<Option<T>>, AppError> {
-    let Some(raw) = patch_obj.get(field) else {
+    let Some((raw, label)) = patch_entry(patch_obj, field) else {
         return Ok(None);
     };
     if raw.is_null() {
@@ -104,7 +135,7 @@ pub(super) fn patch_field<T: serde::de::DeserializeOwned>(
     }
     match serde_json::from_value::<T>(raw.clone()) {
         Ok(v) => Ok(Some(Some(v))),
-        Err(e) => Err(malformed_field(field, e)),
+        Err(e) => Err(malformed_field(label, e)),
     }
 }
 
@@ -117,14 +148,14 @@ pub(super) fn patch_value_field<T: serde::de::DeserializeOwned>(
     patch_obj: &Value,
     field: &str,
 ) -> Result<Option<T>, AppError> {
-    let Some(raw) = patch_obj.get(field) else {
+    let Some((raw, label)) = patch_entry(patch_obj, field) else {
         return Ok(None);
     };
     if raw.is_null() {
-        return Err(malformed_field(field, "got null"));
+        return Err(malformed_field(label, "got null"));
     }
     match serde_json::from_value::<T>(raw.clone()) {
         Ok(v) => Ok(Some(v)),
-        Err(e) => Err(malformed_field(field, e)),
+        Err(e) => Err(malformed_field(label, e)),
     }
 }

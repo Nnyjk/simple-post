@@ -259,6 +259,41 @@
       "values": [["id", "42"]],
       "expectedUrl": "/users",
       "expectedMissing": []
+    },
+    {
+      "name": "`.` 值按缺值处理（点段会改变路径）",
+      "url": "/users/{id}",
+      "placeholders": ["id"],
+      "values": [["id", "."]],
+      "expectedUrl": "/users/{id}",
+      "expectedMissing": ["id"]
+    },
+    {
+      "name": "`..` 值按缺值处理（父目录段会改变路径）",
+      "url": "/users/{id}",
+      "placeholders": ["id"],
+      "values": [["id", ".."]],
+      "expectedUrl": "/users/{id}",
+      "expectedMissing": ["id"]
+    },
+    {
+      "name": "`%2e` 按字面量编码，不会成为点段",
+      "url": "/users/{id}",
+      "placeholders": ["id"],
+      "values": [["id", "%2e"]],
+      "expectedUrl": "/users/%252e",
+      "expectedMissing": []
+    },
+    {
+      "name": "嵌套路径里的点段值同样按缺值处理，其余值照常编码",
+      "url": "/a/{x}/b/{y}/c",
+      "placeholders": ["x", "y"],
+      "values": [
+        ["x", ".."],
+        ["y", "%2e"]
+      ],
+      "expectedUrl": "/a/{x}/b/%252e/c",
+      "expectedMissing": ["x"]
     }
   ]
 }

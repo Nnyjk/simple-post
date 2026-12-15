@@ -205,33 +205,171 @@ pub async fn apply(password_mode: bool) -> Result<UpdateApplyResult, ApplyError>
 }
 
 async fn run(command: &str) -> UpdateApplyResult {
-    let mut child = shell_command(command);
-    // 超时那一刻 `output()` 的 future 被丢弃；`kill_on_drop` 保证子进程不会留在后台，
-    // 否则下一次 `apply` 会与上一轮的命令并跑。
-    child.kill_on_drop(true);
+    run_for(command, APPLY_TIMEOUT).await
+}
 
-    match tokio::time::timeout(APPLY_TIMEOUT, child.output()).await {
-        Ok(Ok(output)) => UpdateApplyResult {
-            command: command.to_string(),
-            exit_code: output.status.code().unwrap_or(-1),
-            stdout: clamp(&output.stdout),
-            stderr: clamp(&output.stderr),
-        },
-        Ok(Err(error)) => UpdateApplyResult {
-            command: command.to_string(),
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: format!("无法启动更新命令: {error}"),
-        },
-        Err(_) => UpdateApplyResult {
-            command: command.to_string(),
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: format!(
-                "更新命令在 {} 秒内没有结束，已终止",
-                APPLY_TIMEOUT.as_secs()
-            ),
-        },
+/// 真正执行命令；超时时间单独传入，测试据此用短超时验证进程树终止。
+async fn run_for(command: &str, timeout: Duration) -> UpdateApplyResult {
+    let mut cmd = shell_command(command);
+    cmd.stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        // 调用方 future 被取消（例如 HTTP 连接断开）时，至少保证直接子进程不会留在后台；
+        // 超时路径另外整组/整树终止孙进程。
+        .kill_on_drop(true);
+    // shell 及其派生的孙进程放进同一个新进程组：超时时向整个组发信号，而不是只杀
+    // 直接子进程（`sh -c` 会留下仍在后台跑的孙进程）。
+    #[cfg(unix)]
+    cmd.process_group(0);
+
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            return UpdateApplyResult {
+                command: command.to_string(),
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: format!("无法启动更新命令: {error}"),
+            }
+        }
+    };
+    let pid = child.id();
+    let stdout_task = child
+        .stdout
+        .take()
+        .map(|out| tokio::spawn(read_output(out)));
+    let stderr_task = child
+        .stderr
+        .take()
+        .map(|err| tokio::spawn(read_output(err)));
+
+    let deadline = tokio::time::Instant::now() + timeout;
+    match tokio::time::timeout_at(deadline, child.wait()).await {
+        Ok(Ok(status)) => {
+            // 命令进程退出后，后台孙进程可能还攥着 stdout/stderr 管道；等输出也必须受
+            // 同一个 deadline 约束，否则原本应超时的命令会在这里无限等下去。
+            let drain = async move {
+                let stdout = join_output(stdout_task).await;
+                let stderr = join_output(stderr_task).await;
+                (stdout, stderr)
+            };
+            match tokio::time::timeout_at(deadline, drain).await {
+                Ok((stdout, stderr)) => UpdateApplyResult {
+                    command: command.to_string(),
+                    exit_code: status.code().unwrap_or(-1),
+                    stdout: clamp(&stdout),
+                    stderr: clamp(&stderr),
+                },
+                Err(_) => {
+                    kill_process_tree(pid, &mut child).await;
+                    timeout_result(command, timeout)
+                }
+            }
+        }
+        Ok(Err(error)) => {
+            kill_process_tree(pid, &mut child).await;
+            if let Some(task) = &stdout_task {
+                task.abort();
+            }
+            if let Some(task) = &stderr_task {
+                task.abort();
+            }
+            UpdateApplyResult {
+                command: command.to_string(),
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: format!("更新命令失败: {error}"),
+            }
+        }
+        Err(_) => {
+            kill_process_tree(pid, &mut child).await;
+            // 回收直接子进程，避免留下僵尸；孙进程已随进程组/进程树终止。
+            let _ = child.wait().await;
+            // 超时不返回半截输出；管道可能被未退出的进程持有，直接取消读取任务。
+            if let Some(task) = &stdout_task {
+                task.abort();
+            }
+            if let Some(task) = &stderr_task {
+                task.abort();
+            }
+            timeout_result(command, timeout)
+        }
+    }
+}
+
+fn timeout_result(command: &str, timeout: Duration) -> UpdateApplyResult {
+    UpdateApplyResult {
+        command: command.to_string(),
+        exit_code: -1,
+        stdout: String::new(),
+        stderr: format!("更新命令在 {} 秒内没有结束，已终止", timeout.as_secs()),
+    }
+}
+
+/// 读管道并只保留 [`OUTPUT_LIMIT_BYTES`] 字节，继续排空剩余输出以免写端阻塞。
+async fn read_output<R>(mut reader: R) -> Vec<u8>
+where
+    R: tokio::io::AsyncRead + Unpin,
+{
+    use tokio::io::AsyncReadExt;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 8 * 1024];
+    loop {
+        match reader.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => {
+                let room = OUTPUT_LIMIT_BYTES.saturating_sub(out.len());
+                if room > 0 {
+                    out.extend_from_slice(&buf[..n.min(room)]);
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    out
+}
+
+async fn join_output(task: Option<tokio::task::JoinHandle<Vec<u8>>>) -> Vec<u8> {
+    match task {
+        Some(task) => task.await.unwrap_or_default(),
+        None => Vec::new(),
+    }
+}
+
+/// 终止直接子进程及其派生的孙进程。超时后先整棵树终止，再回收直接子进程。
+async fn kill_process_tree(pid: Option<u32>, child: &mut tokio::process::Child) {
+    #[cfg(unix)]
+    {
+        if let Some(pid) = pid {
+            kill_process_group(pid);
+        }
+    }
+    #[cfg(windows)]
+    {
+        if let Some(pid) = pid {
+            let mut cmd = std::process::Command::new("taskkill");
+            cmd.args(["/F", "/T", "/PID", &pid.to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            crate::win_spawn::hide_console_std(&mut cmd);
+            let _ = tokio::task::spawn_blocking(move || cmd.status()).await;
+        }
+    }
+    let _ = child.start_kill();
+}
+
+/// 向 `pid` 所在的整个进程组发送 SIGKILL。子进程 spawn 时以 `process_group(0)` 建组，
+/// 故组号等于其 PID；组里包含 shell 与它派生的所有未另起组的孙进程。
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+    if pid > 0 && pid <= i32::MAX as u32 {
+        // SAFETY: 负 PID 是 kill(2) 的进程组寻址；这里不涉及内存访问。
+        unsafe {
+            kill(-(pid as i32), SIGKILL);
+        }
     }
 }
 

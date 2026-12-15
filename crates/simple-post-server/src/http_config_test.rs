@@ -77,7 +77,92 @@ fn a_web_password_is_the_bearer_even_on_loopback() {
 #[test]
 fn the_fingerprint_bumps_with_the_remote_bearer_contract() {
     // v1 的 daemon 可能在没有口令的情况下监听 LAN；版本进位保证升级后它被重启而不是被收养。
-    assert!(config_fingerprint(&McpHttpConfig::default(), BearerSource::None).contains("\"v\":3"));
+    // v4 把实际凭据摘要纳入指纹，轮换口令/token 后旧 daemon 必须被替换。
+    let fp = config_fingerprint(&McpHttpConfig::default(), BearerSource::None, None);
+    assert!(fp.contains("\"v\":4"));
+}
+
+#[test]
+fn rotating_a_password_changes_the_fingerprint_and_restarts_the_daemon() {
+    let cfg = McpHttpConfig::default();
+    assert_ne!(
+        config_fingerprint(&cfg, BearerSource::Password, Some("old-pw")),
+        config_fingerprint(&cfg, BearerSource::Password, Some("new-pw"))
+    );
+    let entry = live_entry(
+        33143,
+        Some(config_fingerprint(
+            &cfg,
+            BearerSource::Password,
+            Some("old-pw"),
+        )),
+    );
+    assert!(requires_restart(
+        &cfg,
+        &cfg,
+        Some(entry),
+        BearerSource::Password,
+        Some("new-pw")
+    ));
+}
+
+#[test]
+fn rotating_a_remote_token_changes_the_fingerprint_and_restarts_the_daemon() {
+    let cfg = McpHttpConfig {
+        allow_remote: true,
+        ..McpHttpConfig::default()
+    };
+    assert_ne!(
+        config_fingerprint(&cfg, BearerSource::RemoteToken, Some("token-a")),
+        config_fingerprint(&cfg, BearerSource::RemoteToken, Some("token-b"))
+    );
+    let entry = live_entry(
+        33143,
+        Some(config_fingerprint(
+            &cfg,
+            BearerSource::RemoteToken,
+            Some("token-a"),
+        )),
+    );
+    assert!(requires_restart(
+        &cfg,
+        &cfg,
+        Some(entry),
+        BearerSource::RemoteToken,
+        Some("token-b")
+    ));
+    let same = live_entry(
+        33143,
+        Some(config_fingerprint(
+            &cfg,
+            BearerSource::RemoteToken,
+            Some("token-a"),
+        )),
+    );
+    assert!(!requires_restart(
+        &cfg,
+        &cfg,
+        Some(same),
+        BearerSource::RemoteToken,
+        Some("token-a")
+    ));
+}
+
+#[test]
+fn the_fingerprint_never_contains_the_plaintext_credential() {
+    let cfg = McpHttpConfig::default();
+    for (auth, secret) in [
+        (BearerSource::Password, "plaintext-password-42"),
+        (BearerSource::RemoteToken, "plaintext-remote-token-42"),
+    ] {
+        let fp = config_fingerprint(&cfg, auth, Some(secret));
+        assert!(!fp.contains(secret), "credential leaked into {fp}");
+        assert!(fp.contains("auth_digest"));
+    }
+    // 空白等价于没有凭据，不会产生一个「空口令」的摘要。
+    assert_eq!(bearer_digest(None), None);
+    assert_eq!(bearer_digest(Some("   ")), None);
+    assert_eq!(bearer_digest(Some(" pw ")), bearer_digest(Some("pw")));
 }
 
 #[test]
@@ -86,12 +171,12 @@ fn the_bearer_source_is_part_of_the_fingerprint() {
     // 写进接入片段（桌面端与 serve-web 共用数据目录时的真实场景）。
     let cfg = McpHttpConfig::default();
     assert_ne!(
-        config_fingerprint(&cfg, BearerSource::None),
-        config_fingerprint(&cfg, BearerSource::Password)
+        config_fingerprint(&cfg, BearerSource::None, None),
+        config_fingerprint(&cfg, BearerSource::Password, None)
     );
     assert_ne!(
-        config_fingerprint(&cfg, BearerSource::Password),
-        config_fingerprint(&cfg, BearerSource::RemoteToken)
+        config_fingerprint(&cfg, BearerSource::Password, None),
+        config_fingerprint(&cfg, BearerSource::RemoteToken, None)
     );
 }
 
@@ -100,13 +185,14 @@ fn a_daemon_started_with_another_password_is_restarted_not_adopted() {
     let cfg = McpHttpConfig::default();
     let entry = live_entry(
         33143,
-        Some(config_fingerprint(&cfg, BearerSource::Password)),
+        Some(config_fingerprint(&cfg, BearerSource::Password, None)),
     );
     assert!(requires_restart(
         &cfg,
         &cfg,
         Some(entry),
-        BearerSource::RemoteToken
+        BearerSource::RemoteToken,
+        None
     ));
 }
 
@@ -114,8 +200,8 @@ fn a_daemon_started_with_another_password_is_restarted_not_adopted() {
 fn the_same_configuration_always_produces_the_same_fingerprint() {
     let cfg = McpHttpConfig::default();
     assert_eq!(
-        config_fingerprint(&cfg, BearerSource::None),
-        config_fingerprint(&cfg, BearerSource::None)
+        config_fingerprint(&cfg, BearerSource::None, None),
+        config_fingerprint(&cfg, BearerSource::None, None)
     );
 }
 
@@ -127,8 +213,8 @@ fn a_different_mount_path_produces_a_different_fingerprint() {
         ..McpHttpConfig::default()
     };
     assert_ne!(
-        config_fingerprint(&base, BearerSource::None),
-        config_fingerprint(&other, BearerSource::None)
+        config_fingerprint(&base, BearerSource::None, None),
+        config_fingerprint(&other, BearerSource::None, None)
     );
 }
 
@@ -141,8 +227,8 @@ fn a_different_allowlist_produces_a_different_fingerprint() {
         ..McpHttpConfig::default()
     };
     assert_ne!(
-        config_fingerprint(&base, BearerSource::None),
-        config_fingerprint(&other_hosts, BearerSource::None)
+        config_fingerprint(&base, BearerSource::None, None),
+        config_fingerprint(&other_hosts, BearerSource::None, None)
     );
 
     let other_origins = McpHttpConfig {
@@ -150,8 +236,8 @@ fn a_different_allowlist_produces_a_different_fingerprint() {
         ..McpHttpConfig::default()
     };
     assert_ne!(
-        config_fingerprint(&base, BearerSource::None),
-        config_fingerprint(&other_origins, BearerSource::None)
+        config_fingerprint(&base, BearerSource::None, None),
+        config_fingerprint(&other_origins, BearerSource::None, None)
     );
 }
 
@@ -167,8 +253,8 @@ fn the_order_of_the_allowlists_does_not_change_the_fingerprint() {
         ..McpHttpConfig::default()
     };
     assert_eq!(
-        config_fingerprint(&a, BearerSource::None),
-        config_fingerprint(&b, BearerSource::None)
+        config_fingerprint(&a, BearerSource::None, None),
+        config_fingerprint(&b, BearerSource::None, None)
     );
 }
 
@@ -184,8 +270,8 @@ fn the_listener_port_takes_part_in_the_fingerprint() {
         ..McpHttpConfig::default()
     };
     assert_ne!(
-        config_fingerprint(&a, BearerSource::None),
-        config_fingerprint(&b, BearerSource::None)
+        config_fingerprint(&a, BearerSource::None, None),
+        config_fingerprint(&b, BearerSource::None, None)
     );
 }
 
@@ -197,8 +283,8 @@ fn the_bind_address_takes_part_in_the_fingerprint() {
         ..McpHttpConfig::default()
     };
     assert_ne!(
-        config_fingerprint(&a, BearerSource::None),
-        config_fingerprint(&b, BearerSource::None)
+        config_fingerprint(&a, BearerSource::None, None),
+        config_fingerprint(&b, BearerSource::None, None)
     );
 }
 
@@ -227,7 +313,7 @@ fn live_entry(port: u16, fingerprint: Option<String>) -> crate::port_registry::P
 fn no_record_at_all_asks_for_a_restart() {
     // 判断不了的方向是重启。
     let cfg = McpHttpConfig::default();
-    assert!(requires_restart(&cfg, &cfg, None, BearerSource::None));
+    assert!(requires_restart(&cfg, &cfg, None, BearerSource::None, None));
 }
 
 #[test]
@@ -243,25 +329,44 @@ fn a_dead_record_asks_for_no_restart() {
             data_dir: "C:/tmp".into(),
             version: "test".into(),
         },
-        config_fingerprint: Some(config_fingerprint(&cfg, BearerSource::None)),
+        config_fingerprint: Some(config_fingerprint(&cfg, BearerSource::None, None)),
     };
     assert!(!requires_restart(
         &cfg,
         &cfg,
         Some(entry),
-        BearerSource::None
+        BearerSource::None,
+        None
+    ));
+}
+
+#[test]
+fn a_legacy_record_without_a_fingerprint_restarts_when_a_credential_is_in_play() {
+    // 旧记录没有凭据摘要，无法证明旧 daemon 认的是当前口令/token；宁可重启一次。
+    let cfg = McpHttpConfig::default();
+    let entry = live_entry(33143, None);
+    assert!(requires_restart(
+        &cfg,
+        &cfg,
+        Some(entry),
+        BearerSource::Password,
+        Some("new-pw")
     ));
 }
 
 #[test]
 fn a_matching_fingerprint_asks_for_no_restart() {
     let cfg = McpHttpConfig::default();
-    let entry = live_entry(33143, Some(config_fingerprint(&cfg, BearerSource::None)));
+    let entry = live_entry(
+        33143,
+        Some(config_fingerprint(&cfg, BearerSource::None, None)),
+    );
     assert!(!requires_restart(
         &cfg,
         &cfg,
         Some(entry),
-        BearerSource::None
+        BearerSource::None,
+        None
     ));
 }
 
@@ -275,13 +380,14 @@ fn a_port_change_asks_for_a_restart() {
     };
     let entry = live_entry(
         33143,
-        Some(config_fingerprint(&previous, BearerSource::None)),
+        Some(config_fingerprint(&previous, BearerSource::None, None)),
     );
     assert!(requires_restart(
         &new,
         &previous,
         Some(entry),
-        BearerSource::None
+        BearerSource::None,
+        None
     ));
 }
 
@@ -297,13 +403,15 @@ fn a_configured_port_must_match_the_port_the_daemon_listens_on() {
         &new,
         &previous,
         Some(live_entry(33143, None)),
-        BearerSource::None
+        BearerSource::None,
+        None
     ));
     assert!(!requires_restart(
         &new,
         &previous,
         Some(live_entry(54174, None)),
-        BearerSource::None
+        BearerSource::None,
+        None
     ));
 }
 
@@ -316,7 +424,8 @@ fn an_os_assigned_port_is_never_compared_with_the_recorded_one() {
         &new,
         &previous,
         Some(live_entry(33143, None)),
-        BearerSource::None
+        BearerSource::None,
+        None
     ));
 }
 
@@ -329,13 +438,14 @@ fn the_bind_address_change_asks_for_a_restart() {
     };
     let entry = live_entry(
         33143,
-        Some(config_fingerprint(&previous, BearerSource::None)),
+        Some(config_fingerprint(&previous, BearerSource::None, None)),
     );
     assert!(requires_restart(
         &new,
         &previous,
         Some(entry),
-        BearerSource::None
+        BearerSource::None,
+        None
     ));
 }
 
@@ -350,13 +460,14 @@ fn a_remote_access_change_asks_for_a_restart() {
     };
     let entry = live_entry(
         33143,
-        Some(config_fingerprint(&previous, BearerSource::None)),
+        Some(config_fingerprint(&previous, BearerSource::None, None)),
     );
     assert!(requires_restart(
         &new,
         &previous,
         Some(entry),
-        BearerSource::None
+        BearerSource::None,
+        None
     ));
 }
 
@@ -369,13 +480,14 @@ fn a_mount_path_change_asks_for_a_restart() {
     };
     let entry = live_entry(
         33143,
-        Some(config_fingerprint(&previous, BearerSource::None)),
+        Some(config_fingerprint(&previous, BearerSource::None, None)),
     );
     assert!(requires_restart(
         &new,
         &previous,
         Some(entry),
-        BearerSource::None
+        BearerSource::None,
+        None
     ));
 }
 
@@ -396,6 +508,7 @@ fn the_order_of_the_allowlists_does_not_ask_for_a_restart() {
         &new,
         &previous,
         Some(live_entry(33143, None)),
-        BearerSource::None
+        BearerSource::None,
+        None
     ));
 }

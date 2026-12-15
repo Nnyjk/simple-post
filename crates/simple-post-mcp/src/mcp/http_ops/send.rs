@@ -248,6 +248,19 @@ pub(crate) fn resolve_settings(
     settings
 }
 
+/// [`resolve_settings`] 的异步版本：把读 preferences 的同步 SQLite 调用挪下 Tokio worker。
+/// 数据库不可用时与同步版本一样退回默认设置。
+pub(crate) async fn resolve_settings_async(
+    pool: &DbPool,
+    flat: (Option<u64>, Option<bool>, Option<u64>),
+    override_: Option<Value>,
+) -> RequestSettings {
+    let pool = pool.clone();
+    tokio::task::spawn_blocking(move || resolve_settings(&pool, flat, override_.as_ref()))
+        .await
+        .unwrap_or_default()
+}
+
 // =========================================================================
 // 调用历史
 // =========================================================================

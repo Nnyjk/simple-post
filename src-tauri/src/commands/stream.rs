@@ -58,7 +58,7 @@ pub async fn stream_request(
         // 会走 `stream_cancel`，那条路会立刻中止任务。
         let _ = on_event.send(event);
     });
-    stream::spawn(stream_id, input, sink);
+    stream::try_spawn(stream_id, input, sink)?;
     Ok(())
 }
 

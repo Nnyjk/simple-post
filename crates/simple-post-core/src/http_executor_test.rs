@@ -182,10 +182,10 @@ fn strict_policy_still_allows_public_addresses() {
     }
 }
 
-/// 主机名不被解析，故即便在严格策略下，一个看起来公网的名字也被放行。这是被记录在案的
-/// 限制而非疏漏——见 `check_url` 上的注释。
+/// 同步 `check_url` 只检查 IP 字面量，不解析主机名（它也是四处复用的同步入口）。
+/// 发送路径必须走 `check_url_resolved` / 客户端自定义 resolver 才能挡住主机名绕过。
 #[test]
-fn hostname_is_not_resolved_under_strict_policy() {
+fn sync_check_url_does_not_resolve_hostnames() {
     let strict = OutboundPolicy {
         block_private_net: true,
     };
@@ -193,6 +193,66 @@ fn hostname_is_not_resolved_under_strict_policy() {
         check_url("http://intranet.example.com/api", strict),
         UrlVerdict::Allowed
     );
+}
+
+#[test]
+fn ipv6_zone_literals_are_stripped_for_the_forbidden_ip_check() {
+    let ip = literal_ip("[fe80::1%25eth0]").expect("IPv6 literal with zone");
+    assert!(is_forbidden_ip(ip));
+    assert_eq!(
+        literal_ip("[93.184.216.34]"),
+        Some("93.184.216.34".parse().unwrap())
+    );
+    let strict = OutboundPolicy {
+        block_private_net: true,
+    };
+    assert!(matches!(
+        check_url("http://[fe80::1%25eth0]/", strict),
+        UrlVerdict::Refused(_)
+    ));
+}
+
+#[tokio::test]
+async fn resolved_hostnames_are_checked_under_strict_policy() {
+    let strict = OutboundPolicy {
+        block_private_net: true,
+    };
+    for url in ["http://localhost:3000/api", "http://localhost/"] {
+        match check_url_resolved(url, strict).await {
+            UrlVerdict::Refused(reason) => {
+                assert!(reason.contains("SIMPLE_POST_BLOCK_PRIVATE_NET"), "{reason}");
+                assert!(reason.contains(url), "reason should name the URL: {reason}");
+            }
+            UrlVerdict::Allowed => panic!("{url} resolves to loopback and must be refused"),
+        }
+    }
+    assert_eq!(
+        check_url_resolved("http://93.184.216.34/", strict).await,
+        UrlVerdict::Allowed,
+        "public IP literals do not need DNS"
+    );
+    assert_eq!(
+        check_url_resolved("http://localhost:3000/api", OutboundPolicy::default()).await,
+        UrlVerdict::Allowed,
+        "the default desktop policy still allows loopback hostnames"
+    );
+}
+
+#[tokio::test]
+async fn unresolvable_hostnames_are_refused_under_strict_policy() {
+    let strict = OutboundPolicy {
+        block_private_net: true,
+    };
+    match check_url_resolved("http://host.invalid/api", strict).await {
+        UrlVerdict::Refused(reason) => {
+            assert!(reason.contains("host.invalid"), "{reason}");
+            assert!(
+                reason.contains("DNS") || reason.contains("resolve"),
+                "{reason}"
+            );
+        }
+        UrlVerdict::Allowed => panic!("an unresolvable hostname must fail closed"),
+    }
 }
 
 #[test]
@@ -224,8 +284,39 @@ async fn execute_refuses_before_dialing() {
     assert!(err.message.contains("scheme"), "got: {}", err.message);
 }
 
+/// 严格策略在拨号前就拒绝解析到 loopback 的主机名。
+#[tokio::test]
+async fn execute_refuses_hostname_resolving_to_loopback_before_dialing() {
+    let input = HttpRequestInput {
+        method: "GET".into(),
+        url: "http://localhost:9/health".into(),
+        headers: vec![],
+        body: None,
+        body_mode: BodyMode::None,
+        timeout_ms: 5_000,
+        follow_redirects: true,
+        max_response_size_kb: 16,
+        tls: TlsSettings::default(),
+    };
+    let out = execute_with_policy(
+        &input,
+        OutboundPolicy {
+            block_private_net: true,
+        },
+    )
+    .await;
+    assert!(!out.ok);
+    let err = out.error.expect("refusal envelope");
+    assert_eq!(err.kind, "network");
+    assert!(
+        err.message.contains("SIMPLE_POST_BLOCK_PRIVATE_NET"),
+        "got: {}",
+        err.message
+    );
+}
+
 /// 策略必须挺过一次重定向。
-/// 逐跳重检 `check_url` 不能省：只查初始 URL 时，一个回答 `302` 指向被禁地址的 URL
+/// 逐跳重检不能省：只查初始 URL 时，一个回答 `302` 指向被禁地址的 URL
 /// 照样能抵达它——正是这条策略存在的意义所要阻止的威胁。这里起一个真实的 loopback
 /// 服务器朝元数据地址回 `302`，并断言那一跳被拒绝。
 #[tokio::test]
@@ -251,10 +342,9 @@ async fn redirect_hop_is_re_checked_against_the_policy() {
 
     let input = HttpRequestInput {
         method: "GET".into(),
-        // 刻意用 `localhost`：策略检查的是 IP 字面量且刻意不解析名字，故**第一跳**被放行，
-        // 只有重定向目标才可能被拒。这里若用 `127.0.0.1`，会在初始检查处就被拦下，
-        // 对重定向什么也证明不了。
-        url: format!("http://localhost:{port}/bounce"),
+        // 初始 URL 用名字，经 reqwest 的显式 host override 指向本机测试服务器（不再做
+        // DNS 解析），这样第一跳由客户端正常放行，测试只盯重定向目标那一跳。
+        url: format!("http://bounce.test:{port}/bounce"),
         headers: vec![],
         body: None,
         body_mode: BodyMode::None,
@@ -263,22 +353,95 @@ async fn redirect_hop_is_re_checked_against_the_policy() {
         max_response_size_kb: 16,
         tls: TlsSettings::default(),
     };
+    let policy = OutboundPolicy {
+        block_private_net: true,
+    };
+    let client = base_client_builder(&input, policy)
+        .expect("builder")
+        .resolve(
+            "bounce.test",
+            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        )
+        .build()
+        .expect("client");
 
-    let out = execute_with_policy(
-        &input,
-        OutboundPolicy {
-            block_private_net: true,
-        },
-    )
-    .await;
-    let err = out.error.expect("redirect must be refused");
+    let err = client
+        .get(&input.url)
+        .send()
+        .await
+        .expect_err("redirect to a forbidden IP must be refused");
+    let message = describe_reqwest_error(&err);
     // reqwest 把被拒的一跳报成 "error following redirect"；一个*被跟随*到不可达元数据
     // 地址的跳则会超时并读成 "error sending request"。这个区别正是它成为逐跳重检的
     // 真测试的原因。
     assert!(
-        err.message.contains("error following redirect"),
-        "expected the redirect to be refused rather than followed, got: {}",
-        err.message
+        message.contains("error following redirect"),
+        "expected the redirect to be refused rather than followed, got: {message}"
+    );
+}
+
+/// 重定向到**主机名**（解析到 loopback）同样要在那一跳被拦住：重定向策略只看 URL，
+/// 真正挡住它的是挂在客户端上的 `PrivateNetResolver`。
+#[tokio::test]
+async fn redirect_to_a_hostname_resolving_to_loopback_is_refused() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((mut sock, _)) = listener.accept().await {
+            let port = port;
+            tokio::spawn(async move {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let mut buf = [0u8; 1024];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]);
+                if request.contains("/inner") {
+                    let _ = sock
+                        .write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        )
+                        .await;
+                } else {
+                    let response = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://localhost:{port}/inner\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    let _ = sock.write_all(response.as_bytes()).await;
+                }
+            });
+        }
+    });
+
+    let input = HttpRequestInput {
+        method: "GET".into(),
+        url: format!("http://bounce.test:{port}/bounce"),
+        headers: vec![],
+        body: None,
+        body_mode: BodyMode::None,
+        timeout_ms: 5_000,
+        follow_redirects: true,
+        max_response_size_kb: 16,
+        tls: TlsSettings::default(),
+    };
+    let policy = OutboundPolicy {
+        block_private_net: true,
+    };
+    let client = base_client_builder(&input, policy)
+        .expect("builder")
+        .resolve(
+            "bounce.test",
+            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+        )
+        .build()
+        .expect("client");
+
+    let err = client
+        .get(&input.url)
+        .send()
+        .await
+        .expect_err("redirect hostname resolving to loopback must be refused");
+    let message = describe_reqwest_error(&err);
+    assert!(
+        message.contains("SIMPLE_POST_BLOCK_PRIVATE_NET"),
+        "expected the loopback hostname on the redirect hop to be refused, got: {message}"
     );
 }
 

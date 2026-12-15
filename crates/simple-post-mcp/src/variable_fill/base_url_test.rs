@@ -1,9 +1,12 @@
 //! base URL 的解析、路径前缀改写、拼接与斜杠收拢。
 
+use std::collections::HashMap;
+
 use simple_post_core::domain::RewriteRule;
 
 use super::base_url::{
-    apply_rewrites, collapse_url_slashes, join_base_url, resolve_base_url, BaseUrlSource,
+    apply_rewrites, collapse_url_slashes, join_base_url, join_base_url_in, resolve_base_url,
+    BaseUrlSource,
 };
 use super::resolve::resolve_endpoint;
 use super::test_support::{
@@ -330,6 +333,41 @@ fn join_base_url_inserts_separator_when_missing() {
     assert_eq!(
         join_base_url("https://api.example.com", "users"),
         "https://api.example.com/users"
+    );
+}
+
+#[test]
+fn join_base_url_in_keeps_a_leading_absolute_placeholder_off_the_module_host() {
+    let mut vars = HashMap::new();
+    vars.insert(
+        "baseUrl".to_string(),
+        "https://gateway.example.com".to_string(),
+    );
+    assert_eq!(
+        join_base_url_in("https://module.example.com", "{{baseUrl}}/users", &vars),
+        "{{baseUrl}}/users"
+    );
+}
+
+#[test]
+fn join_base_url_in_still_joins_a_leading_relative_placeholder() {
+    let mut vars = HashMap::new();
+    vars.insert("prefix".to_string(), "/api".to_string());
+    assert_eq!(
+        join_base_url_in("https://module.example.com", "{{prefix}}/users", &vars),
+        "https://module.example.com/{{prefix}}/users"
+    );
+}
+
+#[test]
+fn join_base_url_in_still_joins_an_unresolved_placeholder() {
+    assert_eq!(
+        join_base_url_in(
+            "https://module.example.com",
+            "{{gone}}/users",
+            &HashMap::new()
+        ),
+        "https://module.example.com/{{gone}}/users"
     );
 }
 

@@ -16,7 +16,7 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { installBrowserShim, clearIpcMock, installIpcMock } from './_browser-shim';
+import { installBrowserShim, clearIpcMock, installIpcMock, deferred } from './_browser-shim';
 
 import { useAppStore } from '../app-store';
 import { DRAFT_ID_PREFIX, UNTITLED_ENDPOINT_NAME } from '../store-types';
@@ -353,6 +353,108 @@ describe('draft endpoints: Save is the only thing that writes', () => {
   it('returns null for a draft that is not there', async () => {
     assert.equal(await useAppStore.getState().saveDraftEndpoint(`${DRAFT_ID_PREFIX}gone`), null);
     assert.equal(ipcCalls.length, 0);
+  });
+
+  it('连点保存共用同一次 nodes_create，不会落成两条接口', async () => {
+    const draftId = useAppStore.getState().createEndpointDraft('m1');
+    const gate = deferred<unknown>();
+    const started = deferred<void>();
+    installIpcMock((cmd, args) => {
+      ipcCalls.push({ cmd, args: args ?? {} });
+      if (cmd === 'nodes_create') {
+        started.resolve(undefined);
+        return gate.promise;
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const store = useAppStore.getState();
+    const first = store.saveDraftEndpoint(draftId);
+    const second = store.saveDraftEndpoint(draftId);
+    await started.promise;
+
+    assert.equal(ipcCalls.filter((c) => c.cmd === 'nodes_create').length, 1, '双击只能发一次创建');
+    gate.resolve({
+      id: SERVER_ID,
+      rootId: 'p1',
+      parentId: 'm1',
+      kind: 'endpoint',
+      name: UNTITLED_ENDPOINT_NAME,
+      sortOrder: 0,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+    const [a, b] = await Promise.all([first, second]);
+    assert.equal(a, SERVER_ID);
+    assert.equal(b, SERVER_ID);
+  });
+
+  it('保存成功后把发送历史和响应示例一起交给新接口', async () => {
+    const draftId = useAppStore.getState().createEndpointDraft('m1');
+    useAppStore.setState({
+      responseHistory: {
+        [draftId]: [
+          {
+            id: 'h1',
+            endpointId: draftId,
+            createdAt: 1,
+            favorited: false,
+            response: RESPONSE,
+            request: null,
+          } as never,
+        ],
+      },
+      responseExamples: {
+        [draftId]: [{ ...(RESPONSE as object), id: 'ex1' } as never],
+      },
+    });
+
+    await useAppStore.getState().saveDraftEndpoint(draftId);
+
+    const state = useAppStore.getState();
+    assert.equal(state.responseHistory[draftId], undefined);
+    assert.equal(state.responseHistory[SERVER_ID]?.[0]?.id, 'h1');
+    assert.equal(
+      state.responseHistory[SERVER_ID]?.[0]?.endpointId,
+      SERVER_ID,
+      '历史行要指向新 id，后续按接口查才找得到',
+    );
+    assert.equal(state.responseExamples[draftId], undefined);
+    assert.equal(state.responseExamples[SERVER_ID]?.[0]?.id, 'ex1');
+  });
+
+  it('保存期间又改的草稿不会被成功保存顺手清掉', async () => {
+    const draftId = useAppStore.getState().createEndpointDraft('m1');
+    const gate = deferred<unknown>();
+    const started = deferred<void>();
+    installIpcMock((cmd, args) => {
+      ipcCalls.push({ cmd, args: args ?? {} });
+      if (cmd === 'nodes_create') {
+        started.resolve(undefined);
+        return gate.promise;
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+
+    const store = useAppStore.getState();
+    const saving = store.saveDraftEndpoint(draftId);
+    await started.promise;
+    store.setEndpointDraft(draftId, { url: '/edited-during-save' });
+    gate.resolve({
+      id: SERVER_ID,
+      rootId: 'p1',
+      parentId: 'm1',
+      kind: 'endpoint',
+      name: UNTITLED_ENDPOINT_NAME,
+      sortOrder: 0,
+      createdAt: 0,
+      updatedAt: 0,
+    });
+    await saving;
+
+    const state = useAppStore.getState();
+    assert.equal(state.endpointDrafts[SERVER_ID]?.url, '/edited-during-save');
+    assert.ok(state.dirtyTabIds.has(SERVER_ID), '补写失败时编辑要留在草稿里并标脏');
   });
 });
 

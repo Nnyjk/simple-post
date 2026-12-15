@@ -179,9 +179,10 @@ export function applyPathParamValue(
  * `simple_post_core::url::percent_encode` 同一套，故路径参数
  * 的值与查询参数的值遵守同一条编码纪律。
  *
- * 取不到值的占位符**原样留在 URL 里**，并出现在返回的 `missing` 里。值是空串或只有空白时同样
- * 按「取不到」处理：路径参数占的是一段路径，替换成空串只会把路径截断，而一个只有空白的值是
- * 用户没填完，不是用户想发一个空格。
+ * 取不到值的占位符**原样留在 URL 里**，并出现在返回的 `missing` 里。值是空串、只有空白，
+ * 或正好是 `.` / `..` 时同样按「取不到」处理：路径参数占的是一段路径，替换成空串只会把路径
+ * 截断；点段会在 URL 解析时被规范化掉（`.` 删除当前段，`..` 退到父目录），把请求送到另一条
+ * 路径上。
  *
  * 返回值第一项是替换后的 URL，第二项是取不到值的占位符名（按首次出现去重）。
  */
@@ -202,7 +203,7 @@ export function substitutePathParams(
   for (const f of found) {
     out += scope.slice(cursor, f.from);
     const hit = values.find(([k]) => k === f.name);
-    if (hit && hit[1].trim() !== '') {
+    if (hit && hit[1].trim() !== '' && hit[1] !== '.' && hit[1] !== '..') {
       out += percentEncode(hit[1]);
     } else {
       if (!seen.has(f.name)) {

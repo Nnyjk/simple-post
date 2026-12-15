@@ -7,12 +7,15 @@ use simple_post_core::domain::Project;
 ///
 /// 动态变量的定义挂在项目里，故要知道项目才能在它里面找定义。项目 id 的来源
 /// （环境 id）在调用处定好了，这里只负责取那一行；取不到就用空壳（不猜）。
-pub(super) fn project_for(pool: &DbPool, project_id: Option<&str>) -> Project {
-    let Some(project_id) = project_id.filter(|id| !id.is_empty()) else {
+pub(super) async fn project_for(pool: &DbPool, project_id: Option<&str>) -> Project {
+    let Some(project_id) = project_id.filter(|id| !id.is_empty()).map(str::to_string) else {
         return EMPTY_PROJECT.clone();
     };
-    simple_post_core::db::with_conn(pool, |c| simple_post_core::db::projects::get(c, project_id))
-        .unwrap_or_else(|_| EMPTY_PROJECT.clone())
+    crate::mcp::http_ops::db_async(pool, move |c| {
+        simple_post_core::db::projects::get(c, &project_id)
+    })
+    .await
+    .unwrap_or_else(|_| EMPTY_PROJECT.clone())
 }
 
 /// 项目查不到时的空壳，让调用方不必处理悬垂引用。

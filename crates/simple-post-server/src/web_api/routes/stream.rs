@@ -62,7 +62,7 @@ pub(crate) async fn http_stream(
     let (tx, rx) = mpsc::channel::<StreamEvent>(DOWNLINK_CAPACITY);
     let id = body.stream_id;
     let cancel_id = id.clone();
-    stream::spawn(id, input, sink_into(tx, cancel_id));
+    stream::try_spawn(id, input, sink_into(tx, cancel_id)).map_err(map_app_error)?;
     Ok(sse_response(rx))
 }
 

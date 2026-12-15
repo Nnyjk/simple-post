@@ -291,23 +291,37 @@ fn build_api(input: &ResponseInput) -> Result<ApiResponse, AppError> {
     })
 }
 
+/// 把响应头按大小写不敏感的名字归组，保留首次出现顺序与多值顺序。
+fn group_headers(headers: &[[String; 2]]) -> Vec<(String, String, Vec<String>)> {
+    let mut groups: Vec<(String, String, Vec<String>)> = Vec::new();
+    for [name, value] in headers {
+        let lower = name.to_ascii_lowercase();
+        match groups.iter_mut().find(|(key, _, _)| *key == lower) {
+            Some((_, _, values)) => values.push(value.clone()),
+            None => groups.push((lower, name.clone(), vec![value.clone()])),
+        }
+    }
+    groups
+}
+
+/// 两个响应的头差异：遍历两侧 header 名的并集，名字大小写不敏感，多值按出现顺序比较。
 fn header_diff(a: &ApiResponse, b: &ApiResponse) -> Vec<String> {
+    let a_groups = group_headers(&a.headers);
+    let b_groups = group_headers(&b.headers);
     let mut changed = Vec::new();
-    for ak in a.headers.iter().map(|p| p[0].clone()) {
-        let a_v = a
-            .headers
+    for (lower, display, a_values) in &a_groups {
+        let b_values = b_groups
             .iter()
-            .find(|p| p[0] == ak)
-            .map(|p| p[1].clone())
-            .unwrap_or_default();
-        let b_v = b
-            .headers
-            .iter()
-            .find(|p| p[0] == ak)
-            .map(|p| p[1].clone())
-            .unwrap_or_default();
-        if a_v != b_v {
-            changed.push(ak);
+            .find(|(key, _, _)| key == lower)
+            .map(|(_, _, values)| values.as_slice())
+            .unwrap_or(&[]);
+        if a_values.as_slice() != b_values {
+            changed.push(display.clone());
+        }
+    }
+    for (lower, display, _) in &b_groups {
+        if !a_groups.iter().any(|(key, _, _)| key == lower) {
+            changed.push(display.clone());
         }
     }
     changed

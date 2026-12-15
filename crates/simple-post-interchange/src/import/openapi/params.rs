@@ -8,6 +8,7 @@ use simple_post_core::domain::{BodyMode, KeyValue, RequestBody};
 use crate::diagnostics::Diagnostic;
 use crate::spec::{escape_pointer_token, MultipartPart};
 
+use super::example_text;
 use super::refs::deref;
 use super::{normalize_media, scalar_text, text, Ctx, DocView, CONTENT_PREFERENCE};
 
@@ -203,7 +204,7 @@ pub(super) fn request_body(
         .or_else(|| picked_media.get("default"));
     RequestBody {
         mode,
-        content: sample.map(scalar_text).unwrap_or_default(),
+        content: sample.map(example_text).unwrap_or_default(),
         schema: import_schema(ctx, view, picked_media, &at_ptr),
     }
 }

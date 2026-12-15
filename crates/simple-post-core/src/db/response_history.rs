@@ -24,7 +24,7 @@ use rusqlite::{params, Connection, Row};
 
 use crate::domain::{
     now_ms, parse_http_method, uid, ResponseHistoryEntry, StoredRequestSnapshot, StoredResponse,
-    RESPONSE_HISTORY_MAX_BODY_BYTES,
+    RESPONSE_HISTORY_MAX_BODY_BYTES, RESPONSE_HISTORY_MAX_REQUEST_BODY_BYTES,
 };
 use crate::error::AppError;
 
@@ -93,7 +93,8 @@ pub fn append(
     let id = uid();
     let created_at = now_ms();
     let headers_json = serde_json::to_string(&response.headers)?;
-    let request_json = match request {
+    let request = request.map(clip_request_snapshot);
+    let request_json = match request.as_ref() {
         Some(r) => Some(serde_json::to_string(r)?),
         None => None,
     };
@@ -140,7 +141,7 @@ pub fn append(
         body_truncated: truncated,
         created_at,
         is_favorite: false,
-        request: request.cloned(),
+        request,
     })
 }
 
@@ -216,16 +217,28 @@ fn keep_count(conn: &mut Connection) -> Result<i64, AppError> {
 /// 把 `body` 裁到封顶，落在 UTF-8 字符边界上。取字符边界而非字节边界，是因为被裁掉的那一半
 /// 是要在响应阅读器里显示的：一个停在半个码位上的 `String` 到达时却渲染成 U+FFFD。
 fn clip_body(body: &str) -> (String, bool) {
-    if body.len() <= RESPONSE_HISTORY_MAX_BODY_BYTES {
-        return (body.to_string(), false);
+    clip_text(body, RESPONSE_HISTORY_MAX_BODY_BYTES)
+}
+
+fn clip_text(text: &str, max_bytes: usize) -> (String, bool) {
+    if text.len() <= max_bytes {
+        return (text.to_string(), false);
     }
-    let end = body
+    let end = text
         .char_indices()
         .map(|(i, _)| i)
-        .take_while(|i| *i <= RESPONSE_HISTORY_MAX_BODY_BYTES)
+        .take_while(|i| *i <= max_bytes)
         .last()
         .unwrap_or(0);
-    (body[..end].to_string(), true)
+    (text[..end].to_string(), true)
+}
+
+fn clip_request_snapshot(request: &StoredRequestSnapshot) -> StoredRequestSnapshot {
+    let mut request = request.clone();
+    if let Some(body) = request.body.as_deref() {
+        request.body = Some(clip_text(body, RESPONSE_HISTORY_MAX_REQUEST_BODY_BYTES).0);
+    }
+    request
 }
 
 /// 把 base64 的响应体裁到封顶。上限说的是**字节**，故这里先解回字节、裁一刀、再编回去。

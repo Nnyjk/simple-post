@@ -4,7 +4,7 @@
 
 use std::collections::HashSet;
 
-use crate::domain::{AuthConfig, AuthType, KeyValue, RequestBody};
+use crate::domain::{AuthConfig, AuthType, GraphQlRequest, KeyValue, RequestBody};
 use crate::template::list_missing_vars;
 
 /// 请求模板的各段。扫描「哪些 `{{name}}` 被引用了」只需要这些。
@@ -23,6 +23,9 @@ pub struct TemplateParts<'a> {
     pub path_params: &'a [KeyValue],
     pub headers: &'a [KeyValue],
     pub body: &'a RequestBody,
+    /// GraphQL 配置。协议为 GraphQL 时请求体由 `query` / `variables` 组装，
+    /// 普通 `body` 不参与发送；`None` 表示这次请求走普通 HTTP 正文。
+    pub graphql: Option<&'a GraphQlRequest>,
     pub auth: &'a AuthConfig,
 }
 
@@ -63,7 +66,12 @@ pub fn list_names(parts: &TemplateParts<'_>) -> Vec<String> {
             add(&h.value);
         }
     }
-    if !parts.body.content.is_empty() {
+    if let Some(graphql) = parts.graphql {
+        // GraphQL 请求体只由 query / variables 组装；`operationName` 与存储的普通
+        // body 都不参与模板替换，故不扫。
+        add(&graphql.query);
+        add(&graphql.variables);
+    } else if !parts.body.content.is_empty() {
         add(&parts.body.content);
     }
     match parts.auth.kind {

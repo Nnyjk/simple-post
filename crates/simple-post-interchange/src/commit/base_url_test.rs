@@ -5,7 +5,7 @@ use simple_post_core::domain::{HttpMethod, RewriteRule};
 use simple_post_core::error::AppError;
 
 use super::support::{fresh_project, seeded_module};
-use super::{commit, CommitReport, CommitTarget};
+use super::{commit, plan_base_url, CommitReport, CommitTarget};
 use crate::diagnostics::Severity;
 use crate::ir::{Exchange, IrBaseUrl, IrEndpoint, IrModule};
 
@@ -176,6 +176,49 @@ fn override_of(pool: &DbPool, endpoint_id: &str) -> Option<String> {
     db::with_conn(pool, |c| db::endpoint_details::get(c, endpoint_id))
         .expect("detail")
         .base_url_override
+}
+
+#[test]
+fn unresolved_placeholder_urls_are_not_base_url_candidates() {
+    let (pool, project_id) = fresh_project();
+    let placeholder_module = module_with_cell(
+        "/item/0",
+        "变量主机",
+        "{{baseUrl}}",
+        "/item/0/request/0",
+        "/users",
+    );
+    let mut own_ep = IrEndpoint::new("接口", HttpMethod::Get, "/orders");
+    own_ep.base_url_override = Some("https://{{host}}".into());
+    let own_module = IrModule {
+        key: "/item/1".into(),
+        name: "占位端点".into(),
+        base_url: Some(IrBaseUrl {
+            url: "https://{{api}}".into(),
+            rewrites: Vec::new(),
+        }),
+        endpoints: vec![own_ep],
+        ..Default::default()
+    };
+    let real_module = module_with_cell(
+        "/item/2",
+        "真实",
+        "https://api.example.com",
+        "/item/2/request/0",
+        "/health",
+    );
+    let ex = exchange(vec![placeholder_module, own_module, real_module]);
+
+    let plan = db::with_conn(&pool, |c| plan_base_url(c, &project_id, &ex)).expect("plan");
+    assert_eq!(
+        plan.candidates,
+        vec!["https://api.example.com".to_string()],
+        "占位符不是确定的地址，不能进候选"
+    );
+    assert!(
+        plan.multiple_diagnostic().is_none(),
+        "只有真实地址时不该报多地址"
+    );
 }
 
 #[test]

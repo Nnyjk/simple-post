@@ -272,6 +272,45 @@ fn find_endpoint_by_identity_does_not_match_across_parents() {
     .unwrap();
 }
 
+#[test]
+fn find_endpoint_by_identity_skips_an_endpoint_with_no_detail_row() {
+    let (pool, _dir) = fresh_pool();
+    db::with_tx(&pool, |c| {
+        c.execute(
+            "DELETE FROM endpoint_details WHERE node_id = 'e_order_create'",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    let r = db::with_conn(&pool, |c| {
+        spec::find_endpoint_by_identity(c, "c_order_crud", "创建订单", "POST", "/orders")
+    })
+    .unwrap();
+    assert!(
+        r.is_none(),
+        "missing detail is a data gap, not a match: {r:?}"
+    );
+}
+
+#[test]
+fn find_endpoint_by_identity_propagates_a_database_failure() {
+    let (pool, dir) = fresh_pool();
+    {
+        let conn = rusqlite::Connection::open(dir.join("store.db")).expect("open");
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE endpoint_details;")
+            .expect("drop endpoint_details");
+    }
+    let err = db::with_conn(&pool, |c| {
+        spec::find_endpoint_by_identity(c, "c_order_crud", "创建订单", "POST", "/orders")
+    })
+    .unwrap_err();
+    assert!(
+        matches!(err, crate::error::AppError::Sqlite(_)),
+        "db failure must propagate instead of looking like a miss: {err:?}"
+    );
+}
+
 // =========================================================================
 // 幂等总账
 // =========================================================================

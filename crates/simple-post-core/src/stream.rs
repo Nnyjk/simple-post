@@ -33,9 +33,10 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tokio::sync::oneshot;
 
+use crate::error::AppError;
 use crate::http_executor::{
-    base_client_builder, check_url, effective_request_headers, outbound_body, parse_method,
-    HttpRequestInput, OutboundPolicy, UrlVerdict,
+    base_client_builder, check_url_resolved, effective_request_headers, outbound_body,
+    parse_method, HttpRequestInput, OutboundPolicy, UrlVerdict,
 };
 
 /// 事件流上的一条事件。字段名是 camelCase 的线格式，渲染层与 REST 客户端读同一份。
@@ -73,6 +74,10 @@ pub enum StreamEvent {
 /// 事件出口。REST handler 把它接到 SSE 响应，桌面端接到 Tauri 的 `Channel`。
 pub type StreamSink = Box<dyn FnMut(StreamEvent) + Send + 'static>;
 
+/// 同时活动的流式会话上限：每条会话占一个后台任务、一条到上游的连接与一个响应体。
+/// 跨过上限时新会话被拒绝，避免失控的重连或客户端把服务端的任务与连接耗尽。
+pub const MAX_ACTIVE_SESSIONS: usize = 256;
+
 /// 注册表里的一条会话。`token` 让收尾的任务只摘掉**自己**：同 id 重连后旧任务收尾时
 /// 不能把新会话一并删掉。
 struct Session {
@@ -96,30 +101,83 @@ fn registry_lock() -> std::sync::MutexGuard<'static, HashMap<String, Session>> {
     registry().lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// 登记会话前先判容量；同 id 替换不占新名额。纯 map 操作便于测试不污染全局注册表。
+fn insert_session(
+    sessions: &mut HashMap<String, Session>,
+    id: String,
+    cancel: oneshot::Sender<()>,
+    token: u64,
+) -> Result<Option<Session>, AppError> {
+    if !sessions.contains_key(&id) && sessions.len() >= MAX_ACTIVE_SESSIONS {
+        return Err(AppError::Http(format!(
+            "too many active streaming sessions (limit is {MAX_ACTIVE_SESSIONS})"
+        )));
+    }
+    Ok(sessions.insert(id, Session { cancel, token }))
+}
+
 /// 起一个流式会话。`id` 已存在时通知旧任务收尾（旧任务会发自己的 `end{stopped}`）——调用方
 /// 铸造 id，重复即意味着上一段会话作废。
 pub fn spawn(id: String, input: HttpRequestInput, sink: StreamSink) {
     spawn_with_uploads(id, input, sink, None)
 }
 
+/// 同 [`spawn`]，但把会话上限拒绝作为 `Err` 交给调用方（可映射成 HTTP 500 系统错误）。
+/// 失败时不会触达 `sink`，也不会注册会话。
+pub fn try_spawn(id: String, input: HttpRequestInput, sink: StreamSink) -> Result<(), AppError> {
+    try_spawn_with_uploads(id, input, sink, None)
+}
+
 /// 同 [`spawn`]，另收这次请求上传的文件字节（Web 形态）。`uploads` 缺席时与上一条同路。
+/// 达到会话上限时沿旧签名无法返回错误，故向 `sink` 发一条 `Error` 事件；需要 HTTP
+/// 系统错误的调用方应改用 [`try_spawn_with_uploads`]。
 pub fn spawn_with_uploads(
     id: String,
     input: HttpRequestInput,
     sink: StreamSink,
     uploads: Option<crate::multipart::UploadReceiver>,
 ) {
+    let mut sink = Some(sink);
+    if let Err(err) = start_session(id, input, &mut sink, uploads) {
+        if let Some(mut sink) = sink {
+            sink(StreamEvent::Error {
+                kind: "network".into(),
+                message: err.to_string(),
+            });
+        }
+    }
+}
+
+/// 同 [`spawn_with_uploads`]，但把会话上限拒绝作为 `Err` 交给调用方。
+pub fn try_spawn_with_uploads(
+    id: String,
+    input: HttpRequestInput,
+    sink: StreamSink,
+    uploads: Option<crate::multipart::UploadReceiver>,
+) -> Result<(), AppError> {
+    let mut sink = Some(sink);
+    start_session(id, input, &mut sink, uploads)
+}
+
+/// 登记并启动一条会话。`sink` 只在成功启动时被任务取走；被上限拒绝时仍留在槽里，
+/// 好让旧签名的 `spawn*` 用它发错误事件。
+fn start_session(
+    id: String,
+    input: HttpRequestInput,
+    sink: &mut Option<StreamSink>,
+    uploads: Option<crate::multipart::UploadReceiver>,
+) -> Result<(), AppError> {
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     let task_id = id.clone();
     let (cancel_tx, cancel_rx) = oneshot::channel();
     // 先登记再起任务：`spawn` 返回之后 `cancel` / 下一次 `spawn` 立刻就能找到这一条。
-    let previous = registry_lock().insert(
-        id,
-        Session {
-            cancel: cancel_tx,
-            token,
-        },
-    );
+    let previous = {
+        let mut sessions = registry_lock();
+        insert_session(&mut sessions, id, cancel_tx, token)?
+    };
+    let sink = sink
+        .take()
+        .expect("sink is available until the task starts");
     tokio::spawn(async move {
         run_with_cancel_and_uploads(input, sink, Some(cancel_rx), uploads).await;
         let mut sessions = registry_lock();
@@ -130,6 +188,7 @@ pub fn spawn_with_uploads(
     if let Some(previous) = previous {
         let _ = previous.cancel.send(());
     }
+    Ok(())
 }
 
 /// 取消一个会话：任务收到信号后发 `end{stopped}` 并关闭连接。id 不存在时返回 `false`。
@@ -161,9 +220,21 @@ pub async fn run_with_cancel(
 /// 上一条逐字节同路。
 pub async fn run_with_cancel_and_uploads(
     input: HttpRequestInput,
+    sink: StreamSink,
+    cancel: Option<oneshot::Receiver<()>>,
+    uploads: Option<crate::multipart::UploadReceiver>,
+) {
+    run_with_policy_and_uploads(input, sink, cancel, uploads, OutboundPolicy::from_env()).await;
+}
+
+/// 同 [`run_with_cancel_and_uploads`]，但显式传入出站策略（测试用它验证严格策略下的
+/// 主机名解析拒绝路径，不必改进程级环境变量）。
+async fn run_with_policy_and_uploads(
+    input: HttpRequestInput,
     mut sink: StreamSink,
     mut cancel: Option<oneshot::Receiver<()>>,
     uploads: Option<crate::multipart::UploadReceiver>,
+    policy: OutboundPolicy,
 ) {
     let start = Instant::now();
 
@@ -178,7 +249,16 @@ pub async fn run_with_cancel_and_uploads(
     };
     tokio::pin!(cancelled);
 
-    if let UrlVerdict::Refused(reason) = check_url(&input.url, OutboundPolicy::from_env()) {
+    let verdict = tokio::select! {
+        _ = &mut cancelled => {
+            emit_end(&mut sink, start, 0, false, "stopped");
+            return;
+        }
+        verdict = check_url_resolved(&input.url, policy) => verdict,
+    };
+    // 严格策略下这里已经解析并校验了主机名的全部地址；客户端上的自定义 resolver 还会在
+    // 建连与每次重定向时再校验实际拨号的地址，主机名不能绕过私网封锁。
+    if let UrlVerdict::Refused(reason) = verdict {
         sink(StreamEvent::Error {
             kind: "network".into(),
             message: reason,
@@ -191,7 +271,7 @@ pub async fn run_with_cancel_and_uploads(
     // 0 按用户默认旋钮走：0 秒的空闲超时会让每条流立刻收尾。
     let timeout = Duration::from_millis(timeout_ms);
 
-    let mut builder = match base_client_builder(&input, OutboundPolicy::from_env()) {
+    let mut builder = match base_client_builder(&input, policy) {
         Ok(b) => b,
         Err(message) => {
             sink(StreamEvent::Error {
@@ -323,13 +403,6 @@ pub async fn run_with_cancel_and_uploads(
     let mut pending: Vec<u8> = Vec::new();
 
     loop {
-        if size >= max_bytes {
-            // 截断点已到：残留的半截字符不再交出去。
-            flush_pending(&mut sink, &mut pending, &mut seq, false);
-            emit_end(&mut sink, start, size, true, "eof");
-            return;
-        }
-
         let next = tokio::select! {
             _ = &mut cancelled => {
                 flush_pending(&mut sink, &mut pending, &mut seq, true);
@@ -367,15 +440,13 @@ pub async fn run_with_cancel_and_uploads(
             }
         };
 
-        // 上限落在这一块的中间时只收到上限为止，然后按正常收尾报 truncated。
-        let (bytes, truncated) = if size + chunk.len() as u64 >= max_bytes {
-            let take = (max_bytes - size) as usize;
-            (chunk[..take].to_vec(), true)
-        } else {
-            (chunk.to_vec(), false)
-        };
-        size += bytes.len() as u64;
-        pending.extend_from_slice(&bytes);
+        // 严格大于上限才截断：响应体恰好等于上限且随后 EOF 不是 truncated；到了上限
+        // 仍继续读下一块，多出来的字节才按截断收尾（取 0 字节，丢弃）。
+        let remaining = max_bytes.saturating_sub(size);
+        let truncated = chunk.len() as u64 > remaining;
+        let take = (chunk.len() as u64).min(remaining) as usize;
+        size += take as u64;
+        pending.extend_from_slice(&chunk[..take]);
 
         // 上限切在多字节字符中间时丢掉半个字符，而不是吐一个替换字符：截断的残留直接丢，
         // 故这里传 false（`flush_pending` 的文档就是这么约定的）。

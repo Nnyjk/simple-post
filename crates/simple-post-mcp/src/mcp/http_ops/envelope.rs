@@ -28,27 +28,45 @@ pub(super) fn build_result_envelope(
                 api.status,
                 &header_pairs_to_tuples(&api.headers),
             );
+            // 二进制响应在传输层是 `body = ""` + `body_base64`，实际字节数与截断标记
+            // 只在 `HttpResponse` 上；`parse` 收到的空 body 算不出它们。
+            let body_base64 = api.body_base64.clone();
+            let size_bytes = if resp.size_bytes > 0 {
+                resp.size_bytes
+            } else if let Some(encoded) = body_base64.as_deref() {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD
+                    .decode(encoded)
+                    .map(|bytes| bytes.len() as u64)
+                    .unwrap_or(parsed.size_bytes)
+            } else {
+                parsed.size_bytes
+            };
             let mut val = serde_json::json!({
                 "ok": true,
                 "status": api.status,
                 "status_text": parsed.status_text,
                 "duration_ms": api.duration_ms,
-                "size_bytes": parsed.size_bytes,
+                "size_bytes": size_bytes,
                 "headers": api.headers,
                 "content_type": api.content_type,
                 "method": api.method,
                 "url": api.url,
                 "truncated": resp.truncated,
             });
-            // 正文只发一份：能解析成 JSON 的给结构化那份，其余的给原文。两样都给等于
-            // 把同样的字节在上下文里写两遍，长正文直接翻倍。
+            // 正文只发一份：能解析成 JSON 的给结构化那份，其余的给原文；二进制给
+            // `body_base64`，不再塞一个空的 `body` 字段冒充正文。
             if let Value::Object(map) = &mut val {
-                match parsed.body_json {
-                    Some(json_body) => {
-                        map.insert("body_json".into(), json_body);
-                    }
-                    None => {
-                        map.insert("body".into(), Value::String(api.body));
+                if let Some(encoded) = body_base64 {
+                    map.insert("body_base64".into(), Value::String(encoded));
+                } else {
+                    match parsed.body_json {
+                        Some(json_body) => {
+                            map.insert("body_json".into(), json_body);
+                        }
+                        None => {
+                            map.insert("body".into(), Value::String(api.body));
+                        }
                     }
                 }
             }

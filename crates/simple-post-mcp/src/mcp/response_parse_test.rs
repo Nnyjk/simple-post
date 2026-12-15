@@ -163,3 +163,61 @@ async fn extract_jsonpath_rejects_empty_path() {
     .await;
     assert!(matches!(res, Err(AppError::Validation(_))));
 }
+
+#[tokio::test]
+async fn diff_responses_checks_header_union_case_insensitively() {
+    let res = tool_api_diff_responses(
+        &state(),
+        json!({
+            "a": {
+                "status": 200,
+                "content_type": "application/json",
+                "body": "{}",
+                "headers": { "X-Only-A": "1", "X-Case": "same" }
+            },
+            "b": {
+                "status": 200,
+                "content_type": "application/json",
+                "body": "{}",
+                "headers": { "x-case": "same", "x-only-b": "2" }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    let inner = extract_text_json(&res);
+    assert_eq!(
+        inner["headers_changed"],
+        json!(["X-Only-A", "x-only-b"]),
+        "并集两侧头、大小写不同但值相同不算变化：{inner}"
+    );
+}
+
+#[tokio::test]
+async fn diff_responses_compares_header_values_case_insensitively() {
+    let res = tool_api_diff_responses(
+        &state(),
+        json!({
+            "a": {
+                "status": 200,
+                "content_type": "application/json",
+                "body": "{}",
+                "headers": { "X-Token": "old" }
+            },
+            "b": {
+                "status": 200,
+                "content_type": "application/json",
+                "body": "{}",
+                "headers": { "x-token": "new" }
+            }
+        }),
+    )
+    .await
+    .unwrap();
+    let inner = extract_text_json(&res);
+    assert_eq!(
+        inner["headers_changed"],
+        json!(["X-Token"]),
+        "同名不同大小写的头值变了要报出来：{inner}"
+    );
+}

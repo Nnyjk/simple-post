@@ -90,8 +90,8 @@ fn every_case_matches_the_shared_sample() {
     let fixture = fixture();
     assert_eq!(
         fixture.cases.len(),
-        13,
-        "注入样本必须恰好 13 条：条数变了说明夹具动了，两侧读取器都得跟着看"
+        15,
+        "注入样本必须恰好 15 条：条数变了说明夹具动了，两侧读取器都得跟着看"
     );
 
     // 先把全部不符收集起来再一次性断言：`assert_eq!` 失败就 panic，后面的 case 就不再
@@ -142,6 +142,8 @@ fn the_sample_covers_the_injection_rules() {
         "query 档的参数名带首尾空白时按原值当参数名",
         "query 档的 token 值按查询串的字符集编码",
         "query 档的参数名也按查询串的字符集编码",
+        "query 档把 token 插到已有查询串与片段之前",
+        "query 档在只有片段时仍先起查询串并保留片段",
     ];
 
     for one in needed {

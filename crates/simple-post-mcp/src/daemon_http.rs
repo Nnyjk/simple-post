@@ -27,7 +27,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use simple_post_core::domain::{McpHttpConfig, DEFAULT_MCP_PATH};
 use tokio::net::TcpListener;
@@ -220,6 +220,41 @@ pub fn check_access(
     Ok(())
 }
 
+/// `--transport=http` 本地桥的准入判定：只接回环 `Host`，且若带 `Origin` 必须也是回环
+/// HTTP(S) 源。
+///
+/// daemon 的 `McpHttpConfig` 白名单默认不允许任何带 `Origin` 的浏览器请求；本地桥是给
+/// 本机 curl / 测试客户端用的，因此缺省 `Origin` 放行、回环 `Origin` 放行，其余一律拒绝，
+/// 同时挡住 DNS rebinding（非回环 Host）与跨源浏览器脚本。
+pub fn check_loopback_bridge_access(
+    host_header: Option<&str>,
+    origin: Option<&str>,
+) -> Result<(), String> {
+    let host_ok = host_header.is_some_and(|raw| {
+        let host = host_name(raw);
+        !host.is_empty() && simple_post_core::domain::is_loopback_host(&host)
+    });
+    if !host_ok {
+        return Err(format!(
+            "host {:?} is not a loopback host",
+            host_header.unwrap_or("<none>")
+        ));
+    }
+    if let Some(raw) = origin {
+        let parsed = reqwest::Url::parse(raw.trim());
+        let allowed = parsed.is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url
+                    .host_str()
+                    .is_some_and(simple_post_core::domain::is_loopback_host)
+        });
+        if !allowed {
+            return Err(format!("origin {:?} is not a loopback origin", raw));
+        }
+    }
+    Ok(())
+}
+
 /// 403 用与其余后端一致的信封：`{ "error": { "code": "forbidden", "message": "..." } }`，
 /// `code` 是稳定契约，`message` 面向人。
 fn forbidden_response(message: String) -> Response {
@@ -317,6 +352,12 @@ pub async fn dispatch_mcp_request(state: Arc<AppState>, body: String) -> Respons
         .into_response();
     }
 
+    // JSON-RPC 2.0：缺 `id` 是 notification，服务端不得回响应体（成功与否都不能）。
+    // 显式 `"id": null` 仍是请求，因此反序列化要分清「缺席」与 `null`。
+    if request.id.is_none() {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+
     let response = match request.method.as_str() {
         "initialize" => handle_initialize(request.id, request.params),
         "ping" => JsonRpcResponse::ok(request.id, json!({})),
@@ -324,8 +365,10 @@ pub async fn dispatch_mcp_request(state: Arc<AppState>, body: String) -> Respons
         "tools/call" => handle_tools_call(state, request.id, request.params).await,
         "resources/list" => JsonRpcResponse::ok(request.id, mcp::resources::list()),
         "resources/read" => handle_resources_read(request.id, request.params),
+        // `notifications/*` 作为 notification 时早已在无 `id` 分支吞掉；带 `id` 调过来是
+        // 合法 JSON-RPC 请求，必须回一条结构化响应，而不是挂在这里 204 掉。
         "notifications/initialized" | "notifications/cancelled" => {
-            return StatusCode::NO_CONTENT.into_response();
+            JsonRpcResponse::ok(request.id, json!({}))
         }
         other => json_rpc_error(request.id, -32601, format!("method not found: {other}")),
     };
@@ -333,14 +376,21 @@ pub async fn dispatch_mcp_request(state: Arc<AppState>, body: String) -> Respons
     Json(response).into_response()
 }
 
-#[derive(Debug, serde::Deserialize)]
+fn deserialize_present_id<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Deserialize)]
 struct JsonRpcRequest {
     jsonrpc: String,
     #[serde(default)]
     method: String,
     #[serde(default)]
     params: Option<Value>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_present_id")]
     id: Option<Value>,
 }
 

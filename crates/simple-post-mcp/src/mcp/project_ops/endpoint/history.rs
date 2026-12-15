@@ -11,7 +11,9 @@ use serde_json::Value;
 
 use super::args::EndpointHistoryArgs;
 use crate::mcp::{AppState, CallToolResult};
-use simple_post_core::domain::{HttpMethod, ResponseHistoryEntry, StoredRequestSnapshot};
+use simple_post_core::domain::{
+    HttpMethod, ResourceNodeType, ResponseHistoryEntry, StoredRequestSnapshot,
+};
 use simple_post_core::error::AppError;
 
 /// 默认返回几条，最新的在前。
@@ -36,6 +38,11 @@ pub(super) async fn tool_endpoint_history(
     let node = simple_post_core::db::with_conn(&state.pool, |c| {
         simple_post_core::db::nodes::get(c, &a.endpoint_id)
     })?;
+    crate::mcp::project_ops::require_node_kind(
+        "endpoint_history",
+        &node,
+        &[ResourceNodeType::Endpoint],
+    )?;
     crate::mcp::check_permission(&state.pool, &node.root_id, "endpoint_history").await?;
 
     let rows = simple_post_core::db::with_conn(&state.pool, |c| {

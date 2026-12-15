@@ -75,8 +75,9 @@ pub fn normalize_rewrite_from(from: &str) -> String {
 /// 规则只作用在路径上：主机与查询串一概不动。
 ///
 /// - `from` 去掉首尾空白之后为空 → `None`（没有起点就没有规则）。
-/// - `to` 是绝对地址（带 `scheme://` 或以 `//` 开头）→ `None`。改写只准改路径，
-///   不准把请求挪到另一个主机上去——那会把凭据发到别处。
+/// - `to` 不是安全路径目标 → `None`。安全目标要么为空串（只去掉前缀），要么以**单个**
+///   `/` 开头，且不含 `?` / `#` / `\` 或控制字符。改成相对路径或带 query/fragment 的
+///   目标会把请求挪到别的主机、或在路径里注入查询串/片段。
 /// - `from` 去掉尾部所有 `/`；起点就是 `/` 时它指的是**路径根**，整条路径换到 `to` 底下。
 /// - 路径以 `from` 开头，**且**其后紧跟的那一位是 `/`（或路径恰好等于 `from`）→ 换成
 ///   `to` 加其余部分。边界这一条是必需的：没有它，`/api/air` 会命中 `/api/airplane`。
@@ -92,7 +93,7 @@ pub fn try_apply_rewrite(url: &str, rule: &RewriteRule) -> Option<String> {
         return None;
     }
     let to = rule.to.trim();
-    if is_absolute_target(to) {
+    if !is_safe_rewrite_target(to) {
         return None;
     }
 
@@ -109,7 +110,12 @@ pub fn try_apply_rewrite(url: &str, rule: &RewriteRule) -> Option<String> {
         }
         format!("{to}{rest}")
     };
-    Some(format!("{head}{new_path}{tail}"))
+    let candidate = format!("{head}{new_path}{tail}");
+    // 改写只准改路径：拼接后的 authority 必须与原 URL 逐字节一致。
+    if split_url(&candidate).0 != head {
+        return None;
+    }
+    Some(candidate)
 }
 
 /// 按列表顺序依次尝试改写，**命中第一条后立即返回**（不串联执行后续规则）；
@@ -123,7 +129,7 @@ pub fn apply_rewrites(url: &str, rules: &[RewriteRule]) -> String {
     url.to_string()
 }
 
-/// 校验一组改写规则：起点不得为空、目标不得是绝对地址、同一组内规范化起点不得重复。
+/// 校验一组改写规则：起点不得为空、目标必须是安全路径、同一组内规范化起点不得重复。
 ///
 /// 重复的起点意味着后面那条永远匹配不到（首条命中即停止），故在写入口直接拒绝。
 /// 调用方应先 [`clean_rewrites`] 掉全空白占位行，否则占位行会被判成「起点为空」。
@@ -135,9 +141,16 @@ pub fn validate_rewrites(rules: &[RewriteRule]) -> Result<(), AppError> {
                 "路径改写规则的起点不能为空".to_string(),
             ));
         }
-        if is_absolute_target(rule.to.trim()) {
+        let to = rule.to.trim();
+        if is_absolute_target(to) {
             return Err(AppError::Validation(
                 "路径改写目标不能包含协议或主机地址".to_string(),
+            ));
+        }
+        if !is_safe_rewrite_target(to) {
+            return Err(AppError::Validation(
+                "路径改写目标必须为空或以单个 / 开头的路径，且不能包含查询串、片段或反斜杠"
+                    .to_string(),
             ));
         }
         let key = normalize_rewrite_from(&rule.from);
@@ -162,6 +175,19 @@ pub fn clean_rewrites(rules: &[RewriteRule]) -> Vec<RewriteRule> {
 /// 目标是不是一个绝对地址。带 `scheme://` 或以 `//` 开头的都算。
 fn is_absolute_target(to: &str) -> bool {
     scheme_prefix_len(to).is_some() || to.starts_with("//")
+}
+
+/// 目标是不是可以安全拼在路径段里的值：空串（仅去掉前缀）或以单个 `/` 开头的路径，
+/// 且不含查询串/片段分隔符、反斜杠或控制字符。
+fn is_safe_rewrite_target(to: &str) -> bool {
+    if to.is_empty() {
+        return true;
+    }
+    if !to.starts_with('/') || to.starts_with("//") {
+        return false;
+    }
+    !to.chars()
+        .any(|c| matches!(c, '?' | '#' | '\\') || c.is_control())
 }
 
 /// 把 URL 拆成三段：主机部分（含 scheme）、路径、查询串与片段。

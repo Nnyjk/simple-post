@@ -171,6 +171,115 @@ async fn a_response_over_the_cap_ends_truncated_at_the_cap() {
 }
 
 #[tokio::test]
+async fn a_response_exactly_at_the_cap_is_not_marked_truncated() {
+    let port = spawn_sse_server(vec![vec![b'x'; 1024]], Duration::from_millis(10)).await;
+    let (events, sink) = collector();
+    run(input(port, 5_000, 1), sink).await;
+
+    let events = events.lock().unwrap();
+    let received: usize = events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::Chunk { text, .. } => Some(text.len()),
+            _ => None,
+        })
+        .sum();
+    assert_eq!(received, 1024);
+    match events.last().unwrap() {
+        StreamEvent::End {
+            size_bytes,
+            truncated,
+            reason,
+            ..
+        } => {
+            assert_eq!(*size_bytes, 1024);
+            assert!(!*truncated, "恰好等于上限且随后 EOF 不是截断");
+            assert_eq!(reason, "eof");
+        }
+        other => panic!("最后一个事件应当是 end(not truncated)，got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_response_one_byte_over_the_cap_is_truncated_at_the_cap() {
+    let port = spawn_sse_server(vec![vec![b'x'; 1025]], Duration::from_millis(10)).await;
+    let (events, sink) = collector();
+    run(input(port, 5_000, 1), sink).await;
+
+    let events = events.lock().unwrap();
+    match events.last().unwrap() {
+        StreamEvent::End {
+            size_bytes,
+            truncated,
+            reason,
+            ..
+        } => {
+            assert_eq!(*size_bytes, 1024);
+            assert!(*truncated);
+            assert_eq!(reason, "eof");
+        }
+        other => panic!("最后一个事件应当是 end(truncated)，got {other:?}"),
+    }
+}
+
+#[test]
+fn active_session_cap_rejects_new_ids_but_allows_replacement() {
+    let mut sessions = std::collections::HashMap::new();
+    for i in 0..MAX_ACTIVE_SESSIONS {
+        let (tx, _rx) = tokio::sync::oneshot::channel();
+        let previous =
+            insert_session(&mut sessions, format!("s-{i}"), tx, i as u64).expect("under cap");
+        assert!(previous.is_none());
+    }
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    let err = match insert_session(&mut sessions, "overflow".into(), tx, 999) {
+        Ok(_) => panic!("the cap must reject a new session id"),
+        Err(err) => err,
+    };
+    assert!(matches!(err, AppError::Http(_)), "got {err:?}");
+    assert!(
+        err.to_string()
+            .contains("too many active streaming sessions"),
+        "{err}"
+    );
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    let previous = insert_session(&mut sessions, "s-0".into(), tx, 1000)
+        .expect("replacing an existing id does not consume a new slot");
+    assert_eq!(previous.expect("replaced").token, 0);
+    assert_eq!(sessions.len(), MAX_ACTIVE_SESSIONS);
+}
+
+#[tokio::test]
+async fn a_hostname_resolving_to_loopback_is_refused_under_strict_policy() {
+    let mut req = input(9, 1_000, 0);
+    req.url = "http://localhost:9/events".into();
+    let (events, sink) = collector();
+    run_with_policy_and_uploads(
+        req,
+        sink,
+        None,
+        None,
+        OutboundPolicy {
+            block_private_net: true,
+        },
+    )
+    .await;
+
+    let events = events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    match &events[0] {
+        StreamEvent::Error { kind, message } => {
+            assert_eq!(kind, "network");
+            assert!(
+                message.contains("SIMPLE_POST_BLOCK_PRIVATE_NET"),
+                "{message}"
+            );
+        }
+        other => panic!("应当是 error，got {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn cancel_reports_whether_the_session_was_registered() {
     let port = spawn_sse_server(vec![b"data: one\n\n".to_vec()], Duration::from_secs(5)).await;
     let (events, sink) = collector();

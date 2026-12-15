@@ -185,6 +185,65 @@ fn empty_start_and_absolute_target_are_rejected() {
     assert!(validate_rewrites(&[rule("/api/air", "/v1"), rule("/api/water", "/v2")]).is_ok());
 }
 
+/// 绝对目标与非安全目标都不改写：不能借 `to` 挪走 authority、注入查询串/片段或点段。
+#[test]
+fn an_unsafe_target_is_refused() {
+    let targets = [
+        "https://other.example/api",
+        "//other.example/api",
+        "@evil.example/api",
+        ".evil.example/api",
+        "/v1?x=1",
+        "/v1#frag",
+        "/v1\\evil",
+        "/v1\nx",
+        "/v1\u{7f}",
+    ];
+    for target in targets {
+        let r = rule("/api/air", target);
+        assert_eq!(try_apply_rewrite("/api/air/xxxxx", &r), None, "{target:?}");
+        assert_eq!(
+            apply_rewrites("/api/air/xxxxx", &[r]),
+            "/api/air/xxxxx",
+            "{target:?}"
+        );
+    }
+}
+
+/// 改写只在路径上：authority、已有查询串与片段逐字节保留。
+#[test]
+fn rewrite_preserves_authority_query_and_fragment() {
+    let rules = [rule("/api/air", "/api/project-a/air")];
+    assert_eq!(
+        apply_rewrites(
+            "https://user:pass@h.example:8443/api/air/list?x=1#top",
+            &rules
+        ),
+        "https://user:pass@h.example:8443/api/project-a/air/list?x=1#top"
+    );
+}
+
+/// 校验拒绝相对路径目标、查询串/片段、反斜杠与控制字符，并接受空目标与安全路径。
+#[test]
+fn validate_rewrites_rejects_unsafe_targets() {
+    for target in [
+        "@evil.example",
+        ".evil.example",
+        "/v1?x=1",
+        "/v1#frag",
+        "/v1\\x",
+    ] {
+        let err = validate_rewrites(&[rule("/api/air", target)])
+            .expect_err("unsafe target must be rejected");
+        assert!(
+            matches!(err, crate::error::AppError::Validation(_)),
+            "{target:?}: {err:?}"
+        );
+    }
+    assert!(validate_rewrites(&[rule("/api/air", ""), rule("/api/air/", "/v1")]).is_err());
+    assert!(validate_rewrites(&[rule("/", "/gateway"), rule("/api/water", "/v2")]).is_ok());
+}
+
 /// 全空白占位行被剔除，其余规则的原样与顺序保留。
 #[test]
 fn clean_rewrites_drops_only_blank_placeholders() {

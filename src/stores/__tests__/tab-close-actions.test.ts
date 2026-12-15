@@ -144,3 +144,72 @@ describe('关掉提示栏等于取消', () => {
     assert.ok(tabIds().includes('t2'), '标签还在');
   });
 });
+
+describe('脏关闭里选择保存草稿标签', () => {
+  const moduleNode = {
+    id: 'm1',
+    rootId: 'p1',
+    parentId: null,
+    kind: 'module' as const,
+    name: '支付',
+    sortOrder: 0,
+    createdAt: 0,
+    updatedAt: 0,
+    expanded: true,
+  };
+
+  beforeEach(() => {
+    useAppStore.setState({ nodes: [moduleNode], activeProjectId: 'p1' });
+  });
+
+  it('真正把草稿落库后再关标签，不丢数据', async () => {
+    installIpcMock((cmd, args) => {
+      if (cmd === 'nodes_create') {
+        return {
+          id: 'ep-new',
+          rootId: 'p1',
+          parentId: args.parentId ?? null,
+          kind: args.kind,
+          name: args.name,
+          sortOrder: 0,
+          createdAt: 0,
+          updatedAt: 0,
+        };
+      }
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+    const draftId = useAppStore.getState().createEndpointDraft('m1');
+    useAppStore.getState().updateDraftEndpoint(draftId, { name: '草稿接口' });
+    useAppStore.getState().markTabDirty(draftId, true);
+
+    useAppStore.getState().requestCloseTab(draftId);
+    await useAppStore.getState().resolveDirtyClose('save');
+
+    const state = useAppStore.getState();
+    assert.equal(state.pendingDirtyClose, null);
+    assert.ok(
+      state.nodes.some((n) => n.id === 'ep-new'),
+      '草稿变成了真正的接口行',
+    );
+    assert.equal(state.draftEndpoints[draftId], undefined);
+    assert.ok(!tabIds().includes(draftId), '草稿标签关掉了');
+  });
+
+  it('保存失败时标签与草稿都留着，队列停在这一项', async () => {
+    installIpcMock((cmd) => {
+      if (cmd === 'nodes_create') throw new Error('nodes_create failed');
+      throw new Error(`unexpected command: ${cmd}`);
+    });
+    const draftId = useAppStore.getState().createEndpointDraft('m1');
+    useAppStore.getState().updateDraftEndpoint(draftId, { name: '草稿接口' });
+    useAppStore.getState().markTabDirty(draftId, true);
+
+    useAppStore.getState().requestCloseTab(draftId);
+    await useAppStore.getState().resolveDirtyClose('save');
+
+    const state = useAppStore.getState();
+    assert.ok(tabIds().includes(draftId), '没存下来的标签不能被关掉');
+    assert.equal(state.draftEndpoints[draftId]?.name, '草稿接口');
+    assert.equal(state.pendingDirtyClose?.index, 0);
+  });
+});

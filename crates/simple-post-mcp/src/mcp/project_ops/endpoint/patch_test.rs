@@ -516,3 +516,184 @@ async fn endpoint_update_rejects_a_misspelled_tls_key() {
         "被拒的 patch 不该写进任何东西"
     );
 }
+
+/// patch 里不认识的键必须像 JSON Schema 的 `additionalProperties: false` 那样被拒，
+/// 不能被手工读取器静默丢掉。
+#[tokio::test]
+async fn endpoint_update_rejects_unknown_patch_fields() {
+    let (st, id) = fixture();
+    let res = tool_endpoint_update(
+        &st,
+        serde_json::json!({
+            "endpoint_id": id,
+            "patch": { "bogusField": true, "url": "/should-not-write" }
+        }),
+    )
+    .await;
+    let Err(AppError::Validation(msg)) = res else {
+        panic!("expected a Validation error, got {res:?}");
+    };
+    assert!(msg.contains("bogusField"), "got: {msg}");
+    assert_eq!(
+        detail_of(&st, &id).url,
+        "/x",
+        "a rejected patch must not write any field"
+    );
+}
+
+/// 多词字段的 camelCase 别名与 snake_case 规范名指向同一列。
+#[tokio::test]
+async fn endpoint_update_accepts_camel_case_patch_aliases() {
+    let (st, id) = fixture();
+    tool_endpoint_update(
+        &st,
+        serde_json::json!({
+            "endpoint_id": id,
+            "patch": {
+                "sortOrder": 7,
+                "baseUrlOverride": "https://alias.example",
+                "pathParams": [{ "key": "id", "value": "42" }],
+                "preRequestScript": "// pre",
+                "testScript": "// test"
+            }
+        }),
+    )
+    .await
+    .expect("camelCase aliases must be accepted");
+
+    let stored =
+        simple_post_core::db::with_conn(&st.pool, |c| simple_post_core::db::nodes::get(c, &id))
+            .expect("node");
+    assert_eq!(stored.sort_order, 7);
+    let d = detail_of(&st, &id);
+    assert_eq!(
+        d.base_url_override.as_deref(),
+        Some("https://alias.example")
+    );
+    assert_eq!(d.path_params.len(), 1);
+    assert_eq!(d.path_params[0].value, "42");
+    assert_eq!(d.pre_request_script.as_deref(), Some("// pre"));
+    assert_eq!(d.test_script.as_deref(), Some("// test"));
+}
+
+/// 认证载荷缺凭据时必须在写入边界拒绝，不能把一份「发不出去」的配置落库。
+#[tokio::test]
+async fn endpoint_update_rejects_incomplete_auth_payload() {
+    let (st, id) = fixture();
+    let res = tool_endpoint_update(
+        &st,
+        serde_json::json!({
+            "endpoint_id": id,
+            "patch": { "auth": { "kind": "bearer" } }
+        }),
+    )
+    .await;
+    let Err(AppError::Validation(msg)) = res else {
+        panic!("expected a Validation error, got {res:?}");
+    };
+    assert!(msg.contains("bearer token"), "got: {msg}");
+    assert_eq!(
+        detail_of(&st, &id).auth.kind,
+        simple_post_core::domain::AuthType::None,
+        "a rejected auth patch must leave the stored auth untouched"
+    );
+}
+
+/// 节点型工具拿错 kind 的 id 时，必须在写/删之前拒绝，不能作用到另一类资源或整棵子树。
+#[tokio::test]
+async fn node_tools_reject_ids_of_the_wrong_kind() {
+    let (st, id) = fixture();
+
+    let res = tool_endpoint_update(
+        &st,
+        serde_json::json!({ "endpoint_id": "c_ep_fix", "patch": { "name": "renamed" } }),
+    )
+    .await;
+    assert!(
+        matches!(res, Err(AppError::Validation(_))),
+        "endpoint_update on a collection must be rejected, got {res:?}"
+    );
+    let res =
+        super::write::tool_endpoint_delete(&st, serde_json::json!({ "endpoint_id": "c_ep_fix" }))
+            .await;
+    assert!(
+        matches!(res, Err(AppError::Validation(_))),
+        "endpoint_delete on a collection must be rejected, got {res:?}"
+    );
+    assert!(
+        simple_post_core::db::with_conn(&st.pool, |c| {
+            simple_post_core::db::nodes::get(c, "c_ep_fix")
+        })
+        .is_ok(),
+        "the collection and its endpoint must survive a rejected delete"
+    );
+    assert!(simple_post_core::db::with_conn(&st.pool, |c| {
+        simple_post_core::db::nodes::get(c, &id)
+    })
+    .is_ok());
+
+    let res = crate::mcp::project_ops::collection::tool_collection_update(
+        &st,
+        serde_json::json!({ "collection_id": id, "patch": { "name": "renamed" } }),
+    )
+    .await;
+    assert!(
+        matches!(res, Err(AppError::Validation(_))),
+        "collection_update on an endpoint must be rejected, got {res:?}"
+    );
+    let res = crate::mcp::project_ops::collection::tool_collection_delete(
+        &st,
+        serde_json::json!({ "collection_id": id }),
+    )
+    .await;
+    assert!(
+        matches!(res, Err(AppError::Validation(_))),
+        "collection_delete on an endpoint must be rejected, got {res:?}"
+    );
+    assert!(
+        simple_post_core::db::with_conn(&st.pool, |c| { simple_post_core::db::nodes::get(c, &id) })
+            .is_ok(),
+        "an endpoint must survive a rejected collection_delete"
+    );
+
+    let res = crate::mcp::project_ops::module::tool_module_update(
+        &st,
+        serde_json::json!({ "module_id": "c_ep_fix", "name": "renamed" }),
+    )
+    .await;
+    assert!(
+        matches!(res, Err(AppError::Validation(_))),
+        "module_update on a collection must be rejected, got {res:?}"
+    );
+    let res = crate::mcp::project_ops::module::tool_module_delete(
+        &st,
+        serde_json::json!({ "module_id": "c_ep_fix" }),
+    )
+    .await;
+    assert!(
+        matches!(res, Err(AppError::Validation(_))),
+        "module_delete on a collection must be rejected, got {res:?}"
+    );
+    assert!(
+        simple_post_core::db::with_conn(&st.pool, |c| {
+            simple_post_core::db::nodes::get(c, "c_ep_fix")
+        })
+        .is_ok(),
+        "a collection must survive rejected module tools"
+    );
+
+    let res = tool_endpoint_create(
+        &st,
+        serde_json::json!({
+            "collection_id": "m_ep_fix",
+            "name": "bad anchor",
+            "method": "GET",
+            "url": "/bad-anchor"
+        }),
+    )
+    .await;
+    assert!(
+        matches!(res, Err(AppError::Validation(_))),
+        "endpoint_create must verify the anchor kind, got {res:?}"
+    );
+}

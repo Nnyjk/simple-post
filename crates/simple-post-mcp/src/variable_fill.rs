@@ -34,8 +34,8 @@ mod template;
 mod types;
 
 pub use base_url::{
-    apply_rewrites, collapse_url_slashes, join_base_url, resolve_base_url, BaseUrlSource,
-    ResolvedBaseUrl,
+    apply_rewrites, collapse_url_slashes, join_base_url, join_base_url_in, resolve_base_url,
+    BaseUrlSource, ResolvedBaseUrl,
 };
 pub use resolve::{resolve_endpoint, resolve_endpoint_with};
 pub use template::{list_missing_vars, resolve_template, ResolvedTemplate};

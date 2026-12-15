@@ -36,10 +36,14 @@ pub(super) fn validate_placement(
                     .into(),
             ));
         }
-        if crate::db::projects::get(conn, root_id).is_err() {
-            return Err(AppError::Validation(format!(
-                "no project with id {root_id:?}; a top-level node must name the project it belongs to"
-            )));
+        match crate::db::projects::get(conn, root_id) {
+            Ok(_) => {}
+            Err(AppError::NotFound(_)) => {
+                return Err(AppError::Validation(format!(
+                    "no project with id {root_id:?}; a top-level node must name the project it belongs to"
+                )));
+            }
+            Err(e) => return Err(e),
         }
         return Ok(());
     };

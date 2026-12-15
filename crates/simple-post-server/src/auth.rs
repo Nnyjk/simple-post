@@ -98,6 +98,38 @@ fn is_public_path(path: &str) -> bool {
     matches!(path, "/healthz" | "/api/healthz" | "/mcp/healthz" | "/")
 }
 
+/// 监听地址是否只在本机回环上。`localhost` 与字面量回环 IP 都算；`0.0.0.0`、`::`、
+/// 具体网卡地址都不算。
+pub fn is_loopback_bind(host: &str) -> bool {
+    let h = host.trim().trim_start_matches('[').trim_end_matches(']');
+    if h.eq_ignore_ascii_case("localhost") {
+        return true;
+    }
+    h.parse::<std::net::IpAddr>()
+        .map(|ip| ip.is_loopback())
+        .unwrap_or(false)
+}
+
+/// 对外暴露的部署必须有口令：`serve-web` 绑定非回环地址，或 MCP 开了 `allow_remote`
+/// （或监听非回环地址），否则拒绝启动。回环且未开远程的默认本地形态保持无口令。
+pub fn ensure_password_for_exposure(
+    bind_is_loopback: bool,
+    allow_remote: bool,
+    password: Option<&str>,
+) -> Result<(), String> {
+    if password.is_some_and(|p| !p.trim().is_empty()) {
+        return Ok(());
+    }
+    if !bind_is_loopback || allow_remote {
+        return Err(
+            "refusing to listen on a non-loopback address or with remote access enabled \
+             without a password; set SIMPLE_POST_WEB_PASSWORD / --web-password"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// 常量时间字节比较。参考 subtle crate 实现，避免为单一函数引入额外外部依赖。
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
@@ -136,6 +168,32 @@ mod tests {
         assert!(!is_public_path("/api/projects/p_demo"));
         assert!(!is_public_path("/mcp"));
         assert!(!is_public_path("/api/healthz-other"));
+    }
+
+    #[test]
+    fn loopback_bind_detection_covers_common_spellings() {
+        assert!(is_loopback_bind("127.0.0.1"));
+        assert!(is_loopback_bind("localhost"));
+        assert!(is_loopback_bind("::1"));
+        assert!(is_loopback_bind("[::1]"));
+        assert!(!is_loopback_bind("0.0.0.0"));
+        assert!(!is_loopback_bind("::"));
+        assert!(!is_loopback_bind("192.168.1.10"));
+        assert!(!is_loopback_bind(""));
+    }
+
+    #[test]
+    fn exposed_deployments_require_a_password() {
+        assert!(ensure_password_for_exposure(true, false, None).is_ok());
+        assert!(ensure_password_for_exposure(true, false, Some("  ")).is_ok());
+        assert!(ensure_password_for_exposure(true, false, Some("pw")).is_ok());
+        assert!(ensure_password_for_exposure(false, true, Some("pw")).is_ok());
+        // 非回环监听没有口令：拒绝。
+        assert!(ensure_password_for_exposure(false, false, None).is_err());
+        assert!(ensure_password_for_exposure(false, true, None).is_err());
+        assert!(ensure_password_for_exposure(false, true, Some("")).is_err());
+        // 回环但显式打开远程访问：同样必须有口令。
+        assert!(ensure_password_for_exposure(true, true, None).is_err());
     }
 
     #[test]

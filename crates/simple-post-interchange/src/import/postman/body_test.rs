@@ -17,6 +17,8 @@ struct Part {
     #[serde(default)]
     value: String,
     #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
     filename: Option<String>,
     #[serde(default)]
     content_type: Option<String>,
@@ -54,6 +56,34 @@ fn text_only_formdata_becomes_a_multipart_part_array() {
     assert!(parts[0].filename.is_none());
     assert!(parts[0].content_type.is_none());
     assert!(!body.content.contains("null"));
+}
+
+#[test]
+fn a_disabled_formdata_text_field_stays_as_a_disabled_part() {
+    let parsed = parse_ok(&json!({
+        "info": { "name": "n" },
+        "item": [{
+            "name": "上传",
+            "request": {
+                "method": "POST",
+                "body": {
+                    "mode": "formdata",
+                    "formdata": [
+                        { "key": "on", "value": "1" },
+                        { "key": "off", "value": "2", "disabled": true }
+                    ]
+                },
+                "url": "https://api.example.com/up"
+            }
+        }]
+    }));
+
+    let body = &parsed.exchange.modules[0].endpoints[0].body;
+    let parts: Vec<Part> = serde_json::from_str(&body.content).expect("content 必须是分片数组");
+    assert_eq!(parts.len(), 2);
+    assert!(parts[0].enabled);
+    assert!(!parts[1].enabled, "Postman 禁用的分片不能导出成启用项");
+    assert_eq!(parts[1].name, "off");
 }
 
 #[test]

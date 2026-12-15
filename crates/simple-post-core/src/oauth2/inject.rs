@@ -40,6 +40,8 @@ pub fn goes_in_query(cfg: &OAuth2Auth) -> bool {
 ///
 /// query 档的 token 用 [`crate::url::percent_encode`] 编码，与渲染进程那份 TS 实现同用一套字符集
 /// （JS 的 `encodeURIComponent`）；两边编码不同则同一个 token 在界面与 MCP 侧会落到两个 URL 上。
+///
+/// query 参数插在已有 `#fragment` 之前，片段原样留在末尾。
 pub fn inject(
     cfg: &OAuth2Auth,
     token: &OAuth2Token,
@@ -47,12 +49,16 @@ pub fn inject(
     url: &mut String,
 ) {
     if goes_in_query(cfg) {
-        let glue = if url.contains('?') { '&' } else { '?' };
-        *url = format!(
-            "{url}{glue}{}={}",
+        let hash = url.find('#');
+        let base = hash.map_or(url.as_str(), |at| &url[..at]);
+        let fragment = hash.map_or("", |at| &url[at..]);
+        let glue = if base.contains('?') { '&' } else { '?' };
+        let injected = format!(
+            "{base}{glue}{}={}{fragment}",
             percent_encode(cfg.token_param_or_default()),
             percent_encode(&auth_query_value(token))
         );
+        *url = injected;
         return;
     }
     if headers

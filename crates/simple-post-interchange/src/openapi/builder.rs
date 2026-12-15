@@ -304,12 +304,14 @@ impl Builder {
         Value::Object(out)
     }
 
-    /// 端点 auth → 一条 securityScheme，返回它的名字。同名只写一份。
+    /// 端点 auth → 一条 securityScheme，返回它在 components 里的名字。
     ///
-    /// 名字由**内容**决定（apiKey 用键名），否则两个用不同键的端点会互相覆盖，
-    /// 而丢掉的那个键名没有任何人看得见。
+    /// 名字优先用可读基名（bearerAuth / basicAuth / oauth2Auth，apiKey 用键名），
+    /// 但**只有内容相同才共用**：基名被另一份内容占着时追加内容哈希，仍是同一个
+    /// 内容则复用。否则两个用同名键但位置不同的 apiKey（或与固定名的 scheme 撞名）
+    /// 会悄悄复用前一个定义，第二个接口的 `security` 指着错的方案。
     pub(super) fn register_scheme(&mut self, auth: &AuthConfig, pointer: &str) -> Option<String> {
-        let (name, value) = match auth.kind {
+        let (base, value) = match auth.kind {
             AuthType::None => return None,
             AuthType::Bearer => (
                 "bearerAuth".to_string(),
@@ -335,7 +337,7 @@ impl Builder {
                     .as_ref()
                     .map(|a| a.key.trim().to_string())
                     .unwrap_or_default();
-                let name = if key.is_empty() {
+                let base = if key.is_empty() {
                     "apiKeyAuth".to_string()
                 } else {
                     component_key(&key)
@@ -349,11 +351,42 @@ impl Builder {
                     ApiKeyLocation::Header => "header",
                     ApiKeyLocation::Query => "query",
                 };
-                (name, json!({ "type": "apiKey", "name": key, "in": loc }))
+                (base, json!({ "type": "apiKey", "name": key, "in": loc }))
             }
         };
-        self.schemes.entry(name.clone()).or_insert(value);
+        let name = self.claim_scheme_name(&base, &value);
+        self.schemes.insert(name.clone(), value);
         Some(name)
+    }
+
+    /// 给一份 securityScheme 找一个唯一且稳定的 component 键。
+    ///
+    /// 基名空闲就用基名；被同一份内容占着也复用。被另一份内容占着时用
+    /// `基名_内容哈希`——名字由内容派生，不按出现顺序编号，同一份内容两次导出
+    /// 仍是同一个名字，而不同内容绝不共用一个键。哈希也撞上时再追加序号。
+    fn claim_scheme_name(&self, base: &str, value: &Value) -> String {
+        if self
+            .schemes
+            .get(base)
+            .is_none_or(|existing| existing == value)
+        {
+            return base.to_string();
+        }
+        let hashed = format!("{base}_{}", content_hash(&canonical_json(value)));
+        match self.schemes.get(&hashed) {
+            None => return hashed,
+            Some(existing) if existing == value => return hashed,
+            Some(_) => {}
+        }
+        let mut n = 2;
+        loop {
+            let candidate = format!("{hashed}_{n}");
+            match self.schemes.get(&candidate) {
+                None => return candidate,
+                Some(existing) if existing == value => return candidate,
+                Some(_) => n += 1,
+            }
+        }
     }
 
     /// 手写的 `body.schema` 透传到 `components.schemas`，返回它在 components 里的名字。
@@ -502,9 +535,10 @@ fn example_value(raw: &str) -> Value {
 /// - `base_url_override` 是 `None` → 取模块那一格的地址；模块那一格没有地址、或者它
 ///   的地址是空串时都不写 `servers`（逐模块取，不回退到别的模块）。
 ///
-/// **写的是那一格的地址。** 导入侧只读文档级的 `servers`，那个地址落进格子的 `url`
-/// 那一半；那一格的路径改写规则不写进文档——它直接体现在每个 operation 的 `paths` 键
-/// 上，故 `servers` 与 `paths` 说的是同一个可用的请求。
+/// **写的是那一格的地址。** 导入侧把文档级 `servers` 落进模块那一格的 `url`，path /
+/// operation 级的 `servers` 落进端点自己的 `base_url_override`；那一格的路径改写规则
+/// 不写进文档——它直接体现在每个 operation 的 `paths` 键上，故 `servers` 与 `paths`
+/// 说的是同一个可用的请求。
 fn servers_of(ep: &IrEndpoint, cell: Option<&IrBaseUrl>) -> Option<Value> {
     let url = match ep.base_url_override.as_deref() {
         Some(own) if !own.is_empty() => own,

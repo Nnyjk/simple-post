@@ -9,7 +9,7 @@ use simple_post_core::domain::{EndpointDetail, Environment, GraphQlRequest};
 use simple_post_core::error::AppError;
 
 use super::auth::resolve_auth;
-use super::base_url::{apply_rewrites, collapse_url_slashes, join_base_url, resolve_base_url};
+use super::base_url::{apply_rewrites, collapse_url_slashes, join_base_url_in, resolve_base_url};
 use super::request::{append_apikey_query, append_query_string, build_headers};
 use super::template::resolve_template;
 use super::types::{EndpointOverrides, ResolvedEndpoint};
@@ -124,7 +124,7 @@ pub fn resolve_endpoint_with(
     // 路径前缀改写作用在**端点自己的 URL** 上，且在拼接之前：模块地址自带的路径段不参与
     // 匹配，主机也不动。改写后的路径随后与模块地址拼接。
     let rewritten = apply_rewrites(&eff_url, &rewrites);
-    let joined = join_base_url(&base_url, &rewritten);
+    let joined = join_base_url_in(&base_url, &rewritten, &vars);
 
     // ---- 路径参数：把 URL 路径里的 {占位符} 换成端点自己的值 ---------
     // 替换发生在下面那趟 `{{var}}` 替换**之前**：路径参数的值要先编码，编码过的

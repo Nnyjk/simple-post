@@ -8,12 +8,14 @@ use super::args::{
     EndpointCreateArgs, EndpointDeleteArgs, EndpointDuplicateArgs, EndpointMoveArgs,
     TlsSettingsInput,
 };
-use super::input::{build_auth, parse_body_mode, reject_schema_shaped_payload};
+use super::input::{build_auth, check_auth_payload, parse_body_mode, reject_schema_shaped_payload};
 use super::missing::{missing_pieces, project_of};
 use super::patch::{patch_field, patch_value_field};
 use super::resource::endpoint_resource;
 use crate::mcp::key_value::{coerce_key_values, KeyValueInput};
+use crate::mcp::project_ops::{reject_unknown_patch_fields, require_node_kind};
 use crate::mcp::{arg_str, AppState, CallToolResult};
+use simple_post_core::db::Connection;
 use simple_post_core::domain::{
     EndpointDetail, EndpointDetailPatch, RequestBody, ResourceNode, ResourceNodeType, TlsSettings,
 };
@@ -84,39 +86,56 @@ fn anchor_of(a: &EndpointCreateArgs) -> Result<String, AppError> {
 ///
 /// 路径上的每一级都**复用**已有的同名集合 —— 路径是「去哪儿」的定位，不是「建什么」的声明，所以
 /// 中途遇到已存在的层级是常态而不是冲突。
+///
+/// 在调用方的事务里执行：集合与端点要么一起落库，要么一起回滚。
 fn materialize_parent(
-    state: &AppState,
-    a: &EndpointCreateArgs,
+    c: &mut Connection,
+    collection_id: Option<&str>,
+    path_segments: Option<&[String]>,
+    module_id: Option<&str>,
 ) -> Result<(String, Vec<spec::Resolved>), AppError> {
-    if let Some(cid) = a.collection_id.as_deref().filter(|s| !s.is_empty()) {
+    if let Some(cid) = collection_id {
         return Ok((cid.to_string(), Vec::new()));
     }
-    if let Some(path) = a
-        .collection_path
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-    {
-        let module_id = a
-            .module_id
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .expect("anchor_of 已经检查过 module_id 在场");
-        let segments = spec::split_path(path)?;
-        let resolved = simple_post_core::db::with_tx(&state.pool, |c| {
-            spec::resolve_collection_path(c, module_id, &segments, IfExists::Reuse)
-        })?;
+    if let Some(segments) = path_segments {
+        let module_id = module_id.expect("anchor_of 已经检查过 module_id 在场");
+        let resolved = spec::resolve_collection_path(c, module_id, segments, IfExists::Reuse)?;
         let last = resolved
             .last()
             .ok_or_else(|| AppError::Validation("集合路径不能为空".into()))?;
         return Ok((last.id.clone(), resolved));
     }
-    let module_id = a
-        .module_id
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .expect("anchor_of 已经检查过 module_id 在场");
+    let module_id = module_id.expect("anchor_of 已经检查过 module_id 在场");
     Ok((module_id.to_string(), Vec::new()))
 }
+
+const ENDPOINT_PATCH_FIELDS: &[&str] = &[
+    "name",
+    "description",
+    "sort_order",
+    "sortOrder",
+    "method",
+    "url",
+    "params",
+    "path_params",
+    "pathParams",
+    "headers",
+    "body",
+    "auth",
+    "tags",
+    "base_url_override",
+    "baseUrlOverride",
+    "docs",
+    "notes",
+    "pre_request_script",
+    "preRequestScript",
+    "test_script",
+    "testScript",
+    "tls",
+    "protocol",
+    "graphql",
+    "responses",
+];
 
 pub(in crate::mcp::project_ops) async fn tool_endpoint_create(
     state: &AppState,
@@ -132,21 +151,19 @@ pub(in crate::mcp::project_ops) async fn tool_endpoint_create(
     }
     // 先验 HTTP 动词再碰权限表：输入级错误很便宜，不该被误报成权限拒绝。
     let method = simple_post_core::domain::parse_http_method(&a.method)?;
+    let method_label = method.as_str().to_string();
     let if_exists = IfExists::parse(a.if_exists.as_deref().unwrap_or(""))?;
 
     // 端点自己那份 HTTPS 出站设置在这里转成域类型并校验，**在建集合之前**。
     //
-    // 路径上的集合是逐级建出来的，每一级都单独提交。若这项校验留到写
-    // `endpoint_details` 那一行才做（那里也校验），那么「集合建好了、TLS 被拒、
-    // 端点没建成」就会留下一串没人要的集合。输入级的错误要在任何副作用之前报出来。
+    // 路径上的集合与端点现在同在一个事务里，但输入级错误仍应先报出来：拒绝的请求
+    // 不该先碰写路径。
     let tls: Option<TlsSettings> = a.tls.take().map(Into::into);
     if let Some(t) = &tls {
         t.validate()?;
     }
 
-    // 响应定义同样在**建集合之前**校验，理由与 TLS 那条一样：路径上的集合逐级单独提交，
-    // 校验留到写 `endpoint_details` 时才做就会留下残局。判据只有 `response_problems`
-    // 一份（REST / spec 走的是同一条 DB 路径），这里只是把它提前。
+    // 响应定义同样在**建集合之前**校验，理由与 TLS 那条一样。
     let responses = coerce_responses(std::mem::take(&mut a.responses).unwrap_or_default());
     let problems = simple_post_core::domain::response_problems(&responses);
     if !problems.is_empty() {
@@ -159,76 +176,58 @@ pub(in crate::mcp::project_ops) async fn tool_endpoint_create(
         ));
     }
 
-    // 归属项目从「锚点」读 —— 锚点是只读的，过门之后才允许建路径上的集合。
     let anchor = anchor_of(&a)?;
-    let project_id = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::nodes::root_id_of(c, &anchor)
-    })?;
-    crate::mcp::check_permission(&state.pool, &project_id, "endpoint_create").await?;
+    let collection_id = a.collection_id.clone().filter(|s| !s.is_empty());
+    let module_id = a.module_id.clone().filter(|s| !s.is_empty());
+    let path_segments = match a
+        .collection_path
+        .as_deref()
+        .filter(|p| !p.trim().is_empty())
+    {
+        Some(path) => Some(spec::split_path(path)?),
+        None => None,
+    };
 
-    // 过门之后才建路径上的集合。
-    let (parent_id, created_collections) = materialize_parent(state, &a)?;
-
-    // 同一个父下已经有「同名 + 同 method + 同 url」的端点时按 if_exists 处置。
-    let existing = simple_post_core::db::with_conn(&state.pool, |c| {
-        spec::find_endpoint_by_identity(c, &parent_id, &a.name, &a.method, &a.url)
-    })?;
-    if let Some(existing_id) = existing {
-        match if_exists {
-            IfExists::Reuse => {
-                // 直接返回它，**一个字段都不写**。要改字段用 `endpoint_update` ——
-                // 那个工具只改它点名的字段，不会抹掉别的。
-                return endpoint_response(
-                    state,
-                    &existing_id,
-                    &project_id,
-                    false,
-                    Some(created_collections),
-                );
-            }
-            IfExists::Error => {
-                return Err(AppError::Validation(format!(
-                    "an endpoint named '{}' with {} {} already exists under this parent; \
-                     use endpoint_update to change it, or if_exists=duplicate to create a second one",
-                    a.name,
-                    method.as_str(),
-                    a.url
-                )));
-            }
-            IfExists::Duplicate => {}
-        }
-    }
-
-    let body_mode_str = a.body_mode.clone().unwrap_or_else(|| "none".into());
+    // body / auth / protocol / graphql 全部在任何写路径之前校验：任何一个被拒都不该
+    // 在树上留下空的父路径集合。
     let body = RequestBody {
-        mode: parse_body_mode(&body_mode_str)?,
+        mode: parse_body_mode(a.body_mode.as_deref().unwrap_or("none"))?,
         content: a.body_content.clone().unwrap_or_default(),
         schema: a.body_schema.clone(),
     };
     // 载荷与定义写反了就地拒绝：两份内容都是 JSON 对象，凭内容分不出来，但写错的
     // 后果是发出去的 body 是一份 Schema，而接口的文档里什么都没有。
     reject_schema_shaped_payload(&body)?;
-    let auth = build_auth(a.auth_type.as_deref(), a.auth_config.clone())?;
+    let auth = build_auth(a.auth_type.as_deref(), a.auth_config.take())?;
+    check_auth_payload(&auth)?;
     let protocol = parse_protocol(a.protocol.as_deref())?;
-    let graphql = coerce_graphql(a.graphql.clone())?;
+    let graphql = coerce_graphql(a.graphql.take())?;
 
+    // 归属项目从「锚点」读 —— 锚点是只读的，过门之后才允许建路径上的集合。
+    let anchor_node = simple_post_core::db::with_conn(&state.pool, |c| {
+        simple_post_core::db::nodes::get(c, &anchor)
+    })?;
+    if collection_id.is_some() {
+        require_node_kind(
+            "endpoint_create",
+            &anchor_node,
+            &[ResourceNodeType::Collection],
+        )?;
+    } else {
+        require_node_kind("endpoint_create", &anchor_node, &[ResourceNodeType::Module])?;
+    }
+    let project_id = anchor_node.root_id;
+    crate::mcp::check_permission(&state.pool, &project_id, "endpoint_create").await?;
+
+    let name = a.name.clone();
+    let description = a.description.clone();
+    let url = a.url.clone();
     let now = simple_post_core::domain::now_ms();
     let id = simple_post_core::domain::uid_with_prefix("ep");
-    let node = ResourceNode {
-        id: id.clone(),
-        root_id: project_id.clone(),
-        parent_id: Some(parent_id),
-        kind: ResourceNodeType::Endpoint,
-        name: a.name,
-        description: a.description,
-        sort_order: 0,
-        created_at: now,
-        updated_at: now,
-    };
     let detail = EndpointDetail {
-        node_id: id,
+        node_id: id.clone(),
         method,
-        url: a.url,
+        url: url.clone(),
         base_url_override: a.base_url_override,
         params: coerce_key_values(a.params.unwrap_or_default()),
         path_params: coerce_key_values(a.path_params.unwrap_or_default()),
@@ -250,15 +249,61 @@ pub(in crate::mcp::project_ops) async fn tool_endpoint_create(
         protocol,
         graphql,
     };
-    // node 与 detail 一起落库：没有配置行的端点是一棵打不开的树。
-    simple_post_core::db::with_tx(&state.pool, |c| {
-        simple_post_core::db::nodes::create(c, &node, Some(&detail))
-    })?;
+
+    // 路径集合、身份查重与端点落库在同一个事务里：校验失败、if_exists=error 或
+    // detail 写入失败都不会留下孤儿集合；if_exists=reuse 只返回已有端点，不改字段。
+    let (endpoint_id, created, created_collections) = simple_post_core::db::with_tx(
+        &state.pool,
+        |c| {
+            let (parent_id, created_collections) = materialize_parent(
+                c,
+                collection_id.as_deref(),
+                path_segments.as_deref(),
+                module_id.as_deref(),
+            )?;
+
+            // 同一个父下已经有「同名 + 同 method + 同 url」的端点时按 if_exists 处置。
+            let existing =
+                spec::find_endpoint_by_identity(c, &parent_id, &name, &method_label, &url)?;
+            if let Some(existing_id) = existing {
+                match if_exists {
+                    IfExists::Reuse => {
+                        // 直接返回它，**一个字段都不写**。要改字段用 `endpoint_update` ——
+                        // 那个工具只改它点名的字段，不会抹掉别的。
+                        return Ok((existing_id, false, created_collections));
+                    }
+                    IfExists::Error => {
+                        return Err(AppError::Validation(format!(
+                            "an endpoint named '{}' with {} {} already exists under this parent; \
+                             use endpoint_update to change it, or if_exists=duplicate to create a second one",
+                            name, method_label, url
+                        )));
+                    }
+                    IfExists::Duplicate => {}
+                }
+            }
+
+            let node = ResourceNode {
+                id: id.clone(),
+                root_id: project_id.clone(),
+                parent_id: Some(parent_id),
+                kind: ResourceNodeType::Endpoint,
+                name: name.clone(),
+                description: description.clone(),
+                sort_order: 0,
+                created_at: now,
+                updated_at: now,
+            };
+            // node 与 detail 一起落库：没有配置行的端点是一棵打不开的树。
+            simple_post_core::db::nodes::create(c, &node, Some(&detail))?;
+            Ok((id.clone(), true, created_collections))
+        },
+    )?;
     endpoint_response(
         state,
-        &node.id,
+        &endpoint_id,
         &project_id,
-        true,
+        created,
         Some(created_collections),
     )
 }
@@ -301,6 +346,7 @@ pub(super) async fn tool_endpoint_update(
     let node = simple_post_core::db::with_conn(&state.pool, |c| {
         simple_post_core::db::nodes::get(c, &endpoint_id)
     })?;
+    require_node_kind("endpoint_update", &node, &[ResourceNodeType::Endpoint])?;
     crate::mcp::check_permission(&state.pool, &node.root_id, "endpoint_update").await?;
 
     let patch_obj = args.get("patch").cloned().unwrap_or(Value::Null);
@@ -310,6 +356,7 @@ pub(super) async fn tool_endpoint_update(
              change, got {patch_obj}"
         )));
     }
+    reject_unknown_patch_fields("endpoint_update", &patch_obj, ENDPOINT_PATCH_FIELDS)?;
 
     // `name` 是结构、其余是配置，所以一次调用要写两张表。拆分在入口做而不是交给
     // 调用方，`endpoint_update` 才仍然是「改你点名的那些」—— 现有客户端都这么假设。
@@ -378,6 +425,9 @@ pub(super) async fn tool_endpoint_update(
     if let Some(body) = detail_patch.body.as_ref() {
         reject_schema_shaped_payload(body)?;
     }
+    if let Some(auth) = detail_patch.auth.as_ref() {
+        check_auth_payload(auth)?;
+    }
     if node_patch.is_empty() && detail_patch.is_empty() {
         return Err(AppError::Validation(
             "endpoint_update was given an empty patch: name at least one \
@@ -413,6 +463,7 @@ pub(super) async fn tool_endpoint_delete(
     let node = simple_post_core::db::with_conn(&state.pool, |c| {
         simple_post_core::db::nodes::get(c, &a.endpoint_id)
     })?;
+    require_node_kind("endpoint_delete", &node, &[ResourceNodeType::Endpoint])?;
     crate::mcp::check_permission(&state.pool, &node.root_id, "endpoint_delete").await?;
     simple_post_core::db::with_tx(&state.pool, |c| {
         simple_post_core::db::nodes::delete(c, &a.endpoint_id)
@@ -466,9 +517,17 @@ pub(super) async fn tool_endpoint_move(
     // 「删掉重建」既会丢数据（中途崩溃 = 端点没了），也会让调用方的 `endpoint_id`
     // 悬空 —— 响应还得告诉它新 id 是什么。`nodes::move_many` 是原地换父级。
     simple_post_core::db::with_tx(&state.pool, |c| {
-        let source = simple_post_core::db::nodes::root_id_of(c, &a.endpoint_id)?;
+        let source_node = simple_post_core::db::nodes::get(c, &a.endpoint_id)?;
+        require_node_kind("endpoint_move", &source_node, &[ResourceNodeType::Endpoint])?;
+        let source = source_node.root_id;
         simple_post_core::permissions::require(c, &source, required)?;
-        let target = simple_post_core::db::nodes::root_id_of(c, &a.new_collection_id)?;
+        let target_node = simple_post_core::db::nodes::get(c, &a.new_collection_id)?;
+        require_node_kind(
+            "endpoint_move",
+            &target_node,
+            &[ResourceNodeType::Collection, ResourceNodeType::Module],
+        )?;
+        let target = target_node.root_id;
         if target != source {
             simple_post_core::permissions::require(c, &target, required)?;
         }

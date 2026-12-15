@@ -6,7 +6,7 @@ use simple_post_core::domain::{BodyMode, FormField, RequestBody};
 use crate::diagnostics::Diagnostic;
 use crate::spec::MultipartPart;
 
-use super::{field_text, kv_list, Ctx};
+use super::{field_text, flag, kv_list, Ctx};
 
 pub(super) fn parse_body(req: &Map<String, Value>, ptr: &str, ctx: &mut Ctx) -> RequestBody {
     let Some(body) = req.get("body") else {
@@ -86,11 +86,11 @@ pub(super) fn parse_body(req: &Map<String, Value>, ptr: &str, ctx: &mut Ctx) -> 
                         );
                         continue;
                     }
-                    // 分片结构有 enabled 位，故被 Postman 禁用的文本字段不落下。
+                    // 分片结构有 enabled 位，故被 Postman 禁用的文本字段不落下（停用而非删除）。
                     parts.push(MultipartPart {
                         name,
                         value: field_text(e, "value").unwrap_or_default(),
-                        enabled: true,
+                        enabled: !flag(e, "disabled"),
                         filename: None,
                         content_type: None,
                         path: None,

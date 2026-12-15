@@ -9,7 +9,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { installIpcMock } from './_browser-shim';
+import { deferred, installIpcMock, type Deferred } from './_browser-shim';
 import {
   makeCrudHarness,
   makeDetail,
@@ -81,6 +81,30 @@ describe('crud-slice: updateEndpointDetail — T-2 optimistic + rollback', () =>
       beforeUpdate,
       'rolled-back detail reuses the prev snapshot reference',
     );
+  });
+
+  it('失败的旧写只撤自己的字段，不覆盖并发成功的后一次写', async () => {
+    const original = makeDetail({ nodeId: 'ep-race', method: 'GET', url: '/widgets' });
+    const harness = makeCrudHarness({ 'ep-race': original });
+    const pending: Deferred<unknown>[] = [];
+    installIpcMock(() => {
+      const gate = deferred<unknown>();
+      pending.push(gate);
+      return gate.promise;
+    });
+
+    const first = harness.slice.updateEndpointDetail('ep-race', { method: 'POST' });
+    const second = harness.slice.updateEndpointDetail('ep-race', { url: '/widgets/v2' });
+    assert.equal(pending.length, 2);
+
+    pending[1]!.resolve(undefined);
+    await second;
+    pending[0]!.reject(new Error('first write failed'));
+    await first;
+
+    const after = harness.bag.endpointDetails['ep-race']!;
+    assert.equal(after.method, 'GET', '失败的 method 改回原值');
+    assert.equal(after.url, '/widgets/v2', '并发成功的 url 修改必须保留');
   });
 
   it('Tauri 形态的拒绝是 `{ code, message }` 对象，也要取到人话', async () => {

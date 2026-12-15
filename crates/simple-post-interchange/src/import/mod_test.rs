@@ -29,9 +29,29 @@ fn an_openapi_document_is_recognised() {
 
 #[test]
 fn the_yaml_shape_is_recognised_too() {
-    // 行首键名路径。此处不经过真正的 YAML 解析器——依赖是 #4 的事。
+    // 行首键名路径。
     let src = "openapi: 3.0.3\ninfo:\n  title: demo\npaths:\n  /users:\n    get: {}\n";
     assert_eq!(ok(src), Format::OpenApi3);
+}
+
+#[test]
+fn a_uniformly_indented_yaml_root_is_recognised() {
+    // 整份文档统一缩进时，根键不在第 0 列，但仍在文档根那一层。
+    let src = "  openapi: 3.0.3\n  info:\n    title: demo\n  paths:\n    /users:\n      get: {}\n";
+    assert_eq!(ok(src), Format::OpenApi3);
+}
+
+#[test]
+fn nested_yaml_keys_do_not_make_a_document_openapi() {
+    // `openapi` / `paths` 在嵌套对象里，不是文档根键，不能判成 OpenAPI。
+    let src = "wrapper:\n  openapi: 3.0.3\n  info:\n    title: demo\n  paths: {}\n";
+    assert!(sniff(src).is_err());
+}
+
+#[test]
+fn nested_yaml_postman_keys_do_not_make_a_collection() {
+    let src = "wrapper:\n  info:\n    name: demo\n  item: []\n";
+    assert!(sniff(src).is_err());
 }
 
 #[test]

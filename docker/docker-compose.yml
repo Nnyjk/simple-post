@@ -69,11 +69,9 @@ services:
 
       # Bearer password for `/api/*` + the MCP daemon's own port.
       #
-      # ⚠️  THIS IS NOT SAFE TO OMIT. With an empty password `auth_middleware`
-      # is a no-op, so `/api/*` and the MCP endpoint are served
-      # **unauthenticated** — and because the image binds `0.0.0.0`, that
-      # publishes the whole API (including `POST /api/http/send`, an
-      # arbitrary-URL egress) to everything that can reach port 4173. Set it:
+      # Compose itself refuses to start when SP_WEB_PASSWORD is unset or empty
+      # (`:?`), and the server also refuses to bind 0.0.0.0 without a password.
+      # Set it in `.env`:
       #
       #     echo 'SP_WEB_PASSWORD=<long random string>' >> .env
       #
@@ -84,7 +82,7 @@ services:
       # Only `/healthz`, `/api/healthz`, the MCP daemon's own `/mcp/healthz`,
       # `/assets/*` and the SPA shell stay public regardless — see README
       # 「部署到服务器」.
-      SIMPLE_POST_WEB_PASSWORD: ${SP_WEB_PASSWORD:-}
+      SIMPLE_POST_WEB_PASSWORD: ${SP_WEB_PASSWORD:?SP_WEB_PASSWORD must be set to a non-empty value in .env}
 
       # tracing-subscriber filter. Unset means "info and above".
       RUST_LOG: ${SP_RUST_LOG:-info}

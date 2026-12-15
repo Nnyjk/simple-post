@@ -2,7 +2,7 @@
 //!
 //! 读侧 handler 每次都要这两样，所以放在一处，别让 8 个工具各写一遍 join。
 
-use simple_post_core::domain::{EndpointResource, ResourceNode};
+use simple_post_core::domain::{EndpointResource, ResourceNode, ResourceNodeType};
 use simple_post_core::error::AppError;
 /// node 与其请求配置合成一个对象返回。
 ///
@@ -14,6 +14,13 @@ pub(in crate::mcp::project_ops) fn endpoint_resource(
 ) -> Result<EndpointResource, AppError> {
     simple_post_core::db::with_conn(pool, |c| {
         let node = simple_post_core::db::nodes::get(c, node_id)?;
+        if node.kind != ResourceNodeType::Endpoint {
+            return Err(AppError::Validation(format!(
+                "node '{}' is a {}, not an endpoint",
+                node.id,
+                node.kind.as_str()
+            )));
+        }
         let detail = simple_post_core::db::endpoint_details::get(c, node_id)?;
         Ok(EndpointResource { node, detail })
     })

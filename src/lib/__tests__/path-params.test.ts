@@ -30,11 +30,11 @@ const FIXTURE: { cases: ParityCase[] } = JSON.parse(
 );
 
 describe('路径占位符的识别与替换与 Rust 侧一致', () => {
-  it('样本恰好 32 条', () => {
+  it('样本恰好 36 条', () => {
     assert.equal(
       FIXTURE.cases.length,
-      32,
-      '路径占位符样本必须恰好 32 条：条数变了说明夹具动了，两侧读取器都得跟着看',
+      36,
+      '路径占位符样本必须恰好 36 条：条数变了说明夹具动了，两侧读取器都得跟着看',
     );
   });
 

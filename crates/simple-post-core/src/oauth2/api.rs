@@ -9,7 +9,7 @@ use crate::domain::{AuthConfig, AuthType, OAuth2Auth, OAuth2GrantType};
 use crate::error::AppError;
 
 use super::config::{substitute_config, SubstitutedConfig};
-use super::store::{is_expired, is_fresh, store, unix_secs};
+use super::store::{is_expired, store, unix_secs};
 use super::token_endpoint::{fetch_via_http, refresh_via_http};
 use super::validate::{implicit_needs_manual, validate};
 use super::OAuth2Token;
@@ -86,13 +86,7 @@ pub async fn resolve(pool: &DbPool, req: &OAuth2TokenRequest) -> Result<OAuth2To
         // 手动收下的一定是新的：它刚从用户手里过来。
         Some(manual) => (save_manual(pool, cfg, manual, &req.vars)?, true),
         None if req.force => (fetch_and_store(pool, cfg, &req.vars).await?, true),
-        None => {
-            let t = ensure_token(pool, cfg, &req.vars).await?;
-            // 缓存命中不是刷新。报成 true 就是一句谎话：UI 会显示「刚获取」，
-            // 而用户看到的其实是一个两小时前就签发的 token。
-            let fresh = is_fresh(&t);
-            (t, !fresh)
-        }
+        None => ensure_token_with_status(pool, cfg, &req.vars).await?,
     };
     Ok(OAuth2TokenDto {
         access_token: token.access_token,
@@ -123,6 +117,17 @@ pub async fn ensure_token(
     cfg: &OAuth2Auth,
     vars: &HashMap<String, String>,
 ) -> Result<OAuth2Token, AppError> {
+    Ok(ensure_token_with_status(pool, cfg, vars).await?.0)
+}
+
+/// 同 [`ensure_token`]，并明确返回本次是否真的发了取 token 的网络请求：缓存命中是
+/// `false`，整取或刷新成功是 `true`。`resolve` 的 `refreshed` 报告来自这里而不是时间戳
+/// 推断——刚写进缓存的 token 时间戳当然很新，时间戳无法区分它是不是本次刚取得的。
+async fn ensure_token_with_status(
+    pool: &DbPool,
+    cfg: &OAuth2Auth,
+    vars: &HashMap<String, String>,
+) -> Result<(OAuth2Token, bool), AppError> {
     // 替换在这里发生：`vars` 是调用方算好的变量池，OAuth2 配置里那四个字段的
     // `{{var}}` 在取 token 之前替换（规则见 [`super::config`]）。密钥那三个字段
     // 不替换。
@@ -138,11 +143,11 @@ pub async fn ensure_token(
         if !cfg.can_refresh() {
             return Err(implicit_needs_manual());
         }
-        return fetch_and_store_resolved(pool, cfg).await;
+        return Ok((fetch_and_store_resolved(pool, cfg).await?, true));
     };
 
     if !is_expired(&cached) {
-        return Ok(cached);
+        return Ok((cached, false));
     }
     // 刷新失败不致命：refresh_token 本身可能早被 IdP 作废，退回整取才是对的行为。
     // 两种流程都换不了时才把原始错误交出去。
@@ -152,7 +157,7 @@ pub async fn ensure_token(
             // 某个端点，端点级的覆盖对它没有意义。
             let tls = crate::tls::global_default(pool);
             match refresh_via_http(cfg, rt, &tls).await {
-                Ok(fresh) => return store(pool, &key, fresh, Some(rt)),
+                Ok(fresh) => return Ok((store(pool, &key, fresh, Some(rt))?, true)),
                 Err(e) => tracing::debug!("oauth2: refresh_token grant failed, refetching: {e}"),
             }
         }
@@ -160,7 +165,7 @@ pub async fn ensure_token(
     if !cfg.can_refresh() {
         return Err(implicit_needs_manual());
     }
-    fetch_and_store_resolved(pool, cfg).await
+    Ok((fetch_and_store_resolved(pool, cfg).await?, true))
 }
 
 /// 忽略缓存，重新走一遍完整取 token 流程（UI 的「重新获取」）。
@@ -235,13 +240,18 @@ pub fn save_manual(
     let cfg = substitute_config(cfg, vars).config;
     let parsed = parse_pasted(&manual.pasted)?;
     let key = auth_key(&cfg);
+    let now = unix_secs();
     let token = OAuth2Token {
         access_token: parsed.access_token,
         refresh_token: parsed.refresh_token,
         token_type: parsed.token_type,
         scope: None,
-        expires_at: parsed.expires_in.map(|secs| unix_secs() + secs),
-        obtained_at: unix_secs(),
+        // `expires_in` 为负数、零或加出 i64 上界时视为未知过期时间，不能回绕成已过期/永不过期。
+        expires_at: parsed
+            .expires_in
+            .filter(|secs| *secs > 0)
+            .and_then(|secs| now.checked_add(secs)),
+        obtained_at: now,
     };
     store(pool, &key, token, None)
 }

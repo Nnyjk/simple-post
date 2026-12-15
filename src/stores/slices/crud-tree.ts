@@ -43,6 +43,42 @@ function rejectionMessage(error: unknown): string {
   return String(error);
 }
 
+/**
+ * 回滚一次乐观补丁，但只撤掉**这次写还在生效**的那些字段。
+ *
+ * 期间可能有更晚的写已经成功：它替换了同名字段（引用/值不同），或补齐了别的字段。
+ * 把整份 `prev` 快照塞回去会连同那次成功一起抹掉；逐字段判归属后，并发成功保留，
+ * 本次自己写过的字段回到写前值。没有并发时返回原来的 `prev` 引用（现有测试钉住这一点）。
+ */
+function rollbackPatched<T extends object>(
+  current: T | undefined,
+  optimistic: T,
+  prev: T | undefined,
+  patch: Partial<T>,
+): T | undefined {
+  if (current === undefined) return prev;
+  if (current === optimistic) return prev;
+  const cur = current as Record<string, unknown>;
+  const opt = optimistic as Record<string, unknown>;
+  const old = prev as Record<string, unknown> | undefined;
+  const next: Record<string, unknown> = { ...cur };
+  let changed = false;
+  for (const key of Object.keys(patch)) {
+    // 仍在展示这次写的值才归我们回滚；后来写成功换掉的值必须留下。
+    if (cur[key] !== opt[key]) continue;
+    if (old && Object.hasOwn(old, key)) {
+      if (cur[key] === old[key]) continue;
+      next[key] = old[key];
+    } else if (Object.hasOwn(cur, key)) {
+      delete next[key];
+    } else {
+      continue;
+    }
+    changed = true;
+  }
+  return changed ? (next as T) : current;
+}
+
 /** 调用方在新建节点时可以设定什么。id 由我们铸造。 */
 export interface NewNodeInput {
   /** 所属项目。建 module 时必填；其余情况由父节点推导。 */
@@ -158,7 +194,12 @@ export const createTreeCrud: StateCreator<AppState, [], [], TreeCrudActions> = (
     await invokeWithRollback(
       'nodes_update',
       () => invokeCmd<ResourceNode>(COMMANDS.nodesUpdate, { id, patch }),
-      () => set((s) => ({ nodes: s.nodes.map((n) => (n.id === id ? prev : n)) })),
+      () =>
+        set((s) => ({
+          nodes: s.nodes.map((n) =>
+            n.id === id ? (rollbackPatched<ResourceNode>(n, optimistic, prev, patch) ?? n) : n,
+          ),
+        })),
     );
   },
 
@@ -228,7 +269,14 @@ export const createTreeCrud: StateCreator<AppState, [], [], TreeCrudActions> = (
     } catch (e) {
       // 不走 `invokeWithRollback`：它把错误吞成 `false`，而调用方要的是后端原话。
       console.error('[store] endpoint_detail_update failed', e);
-      set((s) => ({ endpointDetails: { ...s.endpointDetails, [nodeId]: prev } }));
+      set((s) => ({
+        endpointDetails: {
+          ...s.endpointDetails,
+          [nodeId]:
+            rollbackPatched<EndpointDetail>(s.endpointDetails[nodeId], optimistic, prev, patch) ??
+            prev,
+        },
+      }));
       return rejectionMessage(e);
     }
   },
@@ -252,11 +300,20 @@ export const createTreeCrud: StateCreator<AppState, [], [], TreeCrudActions> = (
       // 与 `updateEndpointDetail` 同样的理由：调用方要的是后端原话。
       console.error('[store] node_defaults_update failed', e);
       set((s) => {
-        if (prev === undefined) {
+        const current = s.nodeDefaults[nodeId];
+        if (prev === undefined && current === optimistic) {
           const { [nodeId]: _dropped, ...rest } = s.nodeDefaults;
           return { nodeDefaults: rest };
         }
-        return { nodeDefaults: { ...s.nodeDefaults, [nodeId]: prev } };
+        return {
+          nodeDefaults: {
+            ...s.nodeDefaults,
+            [nodeId]:
+              rollbackPatched<NodeDefaults>(current, optimistic, prev ?? base, patch) ??
+              current ??
+              base,
+          },
+        };
       });
       return rejectionMessage(e);
     }

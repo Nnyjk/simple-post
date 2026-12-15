@@ -45,10 +45,15 @@ export { hasAuthorizationHeader };
 /**
  * 拼 query 位置的 token。键值都过 `percentEncode`：access token 常见 base64url 以外的形态
  * （带 `+` / `=` / `.`），不编码会被 `&` 或 `+` 截断成一个残缺的值。
+ *
+ * query 参数插在已有 `#fragment` 之前，片段原样留在末尾。
  */
 export function buildTokenQuery(url: string, param: string, token: OAuth2TokenResult): string {
   const key = param.trim() === '' ? DEFAULT_TOKEN_PARAM : param;
-  return `${url}${url.includes('?') ? '&' : '?'}${percentEncode(key)}=${percentEncode(token.accessToken)}`;
+  const hash = url.indexOf('#');
+  const base = hash === -1 ? url : url.slice(0, hash);
+  const fragment = hash === -1 ? '' : url.slice(hash);
+  return `${base}${base.includes('?') ? '&' : '?'}${percentEncode(key)}=${percentEncode(token.accessToken)}${fragment}`;
 }
 
 /**

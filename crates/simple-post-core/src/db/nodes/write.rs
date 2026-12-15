@@ -144,6 +144,7 @@ pub fn update(
 ) -> Result<ResourceNode, AppError> {
     // 单独取名，好与它调用的 `reparent` 函数区分开。
     let reparent_to = patch.parent_id.clone();
+    let sort_order = patch.sort_order;
 
     // 逐列拼装而非从固定列表来，因为每个字段都各自可选，而 `description` 上的双层 Option
     // 还要区分「保持不动」与「清空」。
@@ -159,10 +160,6 @@ pub fn update(
             Some(v) => rusqlite::types::Value::Text(v.clone()),
             None => rusqlite::types::Value::Null,
         });
-    }
-    if let Some(s) = patch.sort_order {
-        named.push("sort_order");
-        binds.push(rusqlite::types::Value::Integer(s));
     }
 
     if !named.is_empty() {
@@ -181,9 +178,26 @@ pub fn update(
     }
 
     match reparent_to {
-        // reparent_to 缺席：没人要求移动。
-        None => {}
-        Some(new_parent) => reparent(conn, id, new_parent.as_deref())?,
+        // reparent_to 缺席：没人要求移动，sort_order 可以直接写。
+        None => {
+            if let Some(s) = sort_order {
+                conn.execute(
+                    "UPDATE nodes SET sort_order = ?1 WHERE id = ?2",
+                    params![s, id],
+                )?;
+            }
+        }
+        Some(new_parent) => {
+            // `reparent` 会把节点按旧兄弟序号重排；显式给的 sort_order 在移动之后写，
+            // 才不会被移动覆盖。
+            reparent(conn, id, new_parent.as_deref())?;
+            if let Some(s) = sort_order {
+                conn.execute(
+                    "UPDATE nodes SET sort_order = ?1 WHERE id = ?2",
+                    params![s, id],
+                )?;
+            }
+        }
     }
 
     get(conn, id)

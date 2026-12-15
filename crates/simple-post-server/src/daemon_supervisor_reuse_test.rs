@@ -76,6 +76,49 @@ fn the_restart_branch_tears_the_old_daemon_down() {
 }
 
 #[test]
+fn the_supervisor_fingerprints_the_actual_bearer_not_only_its_source() {
+    // 凭据轮换回归：指纹必须带上实际口令/token 的摘要（由 http_config 计算），且 bearer
+    // 要在算指纹之前解析好；否则口令/token 轮换后旧 daemon 仍被收养。
+    let src = include_str!("daemon_supervisor.rs");
+    let body = text_after(src, "async fn ensure_started_with", "async fn adopt");
+    let bearer_at = body
+        .find("let bearer: Option<String>")
+        .expect("bearer must be resolved in ensure_started_with");
+    let fp_at = body
+        .find("config_fingerprint(&http_config, auth, bearer.as_deref())")
+        .expect("fingerprint must include the resolved bearer");
+    assert!(
+        bearer_at < fp_at,
+        "bearer must be resolved before the fingerprint is computed"
+    );
+}
+
+#[test]
+fn the_startup_path_holds_the_lock_before_probing_or_spawning() {
+    // 并发 start 回归：探测端口记录、挑端口、spawn、写 mcp.port 必须全在同一把
+    // 启动锁下，否则两个并发 start 会各起一个 daemon 并互相覆盖端口记录。
+    let src = include_str!("daemon_supervisor.rs");
+    let body = text_after(src, "async fn ensure_started_with", "async fn adopt");
+    let lock_at = body
+        .find("self.start_lock.lock().await")
+        .expect("ensure_started_with must acquire the startup lock");
+    let probe_at = body
+        .find("port_registry::read_entry()")
+        .expect("ensure_started_with must probe the port registry");
+    let spawn_at = body
+        .find(".spawn()")
+        .expect("ensure_started_with must spawn");
+    let write_at = body
+        .find("port_registry::write_with_fingerprint")
+        .expect("ensure_started_with must write the port record");
+    assert!(
+        lock_at < probe_at && probe_at < spawn_at && spawn_at < write_at,
+        "startup lock must cover probe, spawn and port registration \
+         (lock={lock_at}, probe={probe_at}, spawn={spawn_at}, write={write_at})"
+    );
+}
+
+#[test]
 fn the_spawn_path_writes_the_configuration_fingerprint_into_the_port_record() {
     // 端口记录里没有指纹，下一个监管者就判断不了这个 daemon 服务的是哪份配置，
     // 于是每次启动都会把它重启一遍。

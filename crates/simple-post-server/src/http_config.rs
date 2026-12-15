@@ -85,10 +85,21 @@ fn trimmed_password(password: Option<&str>) -> Option<String> {
 /// 守护进程实际使用的口令：Web 形态用 `--password`，否则只要 `allowRemote` 打开就用
 /// 持久化的远程令牌（首次调用时生成）。
 pub fn daemon_bearer(pool: &DbPool, password: Option<&str>) -> Result<Option<String>, AppError> {
+    let config = read_http_config(pool)?;
+    bearer_for_config(pool, &config, password)
+}
+
+/// 按**给定配置**（而非当前持久化的旧行）算守护进程要用的 bearer。写配置时新行还没落库，
+/// 但「新配置是否要远程令牌」必须按新值判断，否则首次打开 allowRemote 时算出的 bearer 是
+/// `None`，指纹与真正 spawn 出来的 daemon 对不上。
+fn bearer_for_config(
+    pool: &DbPool,
+    config: &McpHttpConfig,
+    password: Option<&str>,
+) -> Result<Option<String>, AppError> {
     if let Some(p) = trimmed_password(password) {
         return Ok(Some(p));
     }
-    let config = read_http_config(pool)?;
     if config.allow_remote {
         return Ok(Some(ensure_mcp_remote_token(pool)?));
     }
@@ -141,11 +152,17 @@ pub fn write_http_config(
     config.validate()?;
     let previous = read_http_config(pool)?;
     let auth = BearerSource::of(&config, password);
-    let requires_restart = requires_restart(&config, &previous, port_registry::read_entry(), auth);
+    let bearer = bearer_for_config(pool, &config, password)?;
+    let requires_restart = requires_restart(
+        &config,
+        &previous,
+        port_registry::read_entry(),
+        auth,
+        bearer.as_deref(),
+    );
     crate::db::with_tx(pool, |c| {
         crate::db::preferences::set_mcp_http_config(c, &config)
     })?;
-    let bearer = daemon_bearer(pool, password)?;
     Ok(McpHttpConfigDto {
         config,
         requires_restart,
@@ -179,6 +196,7 @@ fn requires_restart(
     previous: &McpHttpConfig,
     record: Option<PortEntry>,
     auth: BearerSource,
+    bearer: Option<&str>,
 ) -> bool {
     let Some(record) = record else {
         return true;
@@ -188,7 +206,12 @@ fn requires_restart(
     }
     // 记录里有指纹时，它说的就是这个 daemon 实际在服务什么：直接比指纹。
     if let Some(recorded) = record.config_fingerprint.as_deref() {
-        return config_fingerprint(new, auth) != recorded;
+        return config_fingerprint(new, auth, bearer) != recorded;
+    }
+    // 旧记录没有指纹，无从判断旧 daemon 认的是哪个凭据；只要这次带凭据就宁可重启，
+    // 否则口令/token 轮换后旧 daemon 仍会继续认旧凭据。
+    if auth != BearerSource::None {
+        return true;
     }
     new.host != record.record.bind
         || new.path != previous.path
@@ -201,30 +224,56 @@ fn requires_restart(
 }
 
 /// 一份 MCP HTTP 监听配置的指纹：两份配置服务的内容完全相同时，指纹相同。
-/// 参与计算的有六项：绑定地址、监听端口、挂载路径、远程开关、允许的 `Host` 名单、允许的
-/// `Origin` 名单。
+/// 参与计算的有七项：绑定地址、监听端口、挂载路径、远程开关、允许的 `Host` 名单、允许的
+/// `Origin` 名单，以及**实际凭据的摘要**。
 ///
 /// **端口参与计算**：daemon 监听的就是配置里写的那个端口，故端口变了就是「它现在服务的东西
 /// 变了」，监管者必须换掉它而不是收养它。端口为 `0` 时由操作系统分配，那种情况下两次读取
 /// 之间端口多半不同，指纹也跟着不同——但那时本来也没有稳定端口可言。
 /// 两张名单先排序再拼，故「同一组名单、顺序不同」得到同一个指纹：那两张名单是成员判定，
 /// 顺序不改变行为。
+///
+/// **凭据摘要参与计算**：只记 [`BearerSource`] 枚举不够——同为 `Password` 但口令被轮换时，
+/// 旧 daemon 仍认旧口令、不认新口令，必须重启/替换而不是收养。只放摘要不放明文：指纹写进
+/// 端口文件，明文口令不该出现在那里。
 /// 指纹是规范化后的 JSON 文本，不是摘要：这个 crate 里没有可用的哈希依赖，而这个形态写在
 /// 端口文件里还能直接读懂。比较它即比较两份配置。
-pub fn config_fingerprint(config: &McpHttpConfig, auth: BearerSource) -> String {
+pub fn config_fingerprint(
+    config: &McpHttpConfig,
+    auth: BearerSource,
+    bearer: Option<&str>,
+) -> String {
     let canonical = serde_json::json!({
-        // v3：鉴权来源进指纹。v2 的指纹只描述监听配置，于是 `serve-web --password` 起的
-        // daemon 会被桌面端当成「同一份配置」收养，而它要的口令桌面端并不知道。
-        "v": 3,
+        // v4：实际凭据摘要进指纹。v3 只含 BearerSource 枚举，口令/token 轮换后旧 daemon
+        // 仍会被当成「同一份配置」收养。
+        "v": 4,
         "host": config.host.trim(),
         "port": config.port,
         "path": config.normalized_path(),
         "allow_remote": config.allow_remote,
         "auth": auth,
+        "auth_digest": bearer_digest(bearer),
         "allowed_hosts": sorted_copy(&config.allowed_hosts),
         "allowed_origins": sorted_copy(&config.allowed_origins),
     });
     canonical.to_string()
+}
+
+/// 凭据的稳定摘要：FNV-1a 128 位，十六进制。空/空白凭据按「没有凭据」返回 `None`。
+///
+/// 与 `simple-post-interchange` 的指纹用同一套稳定算法（不依赖跨版本不保证稳定的
+/// `DefaultHasher`）。这里只需要检测「凭据变了没有」，且绝不能把明文写进端口文件。
+fn bearer_digest(bearer: Option<&str>) -> Option<String> {
+    let token = bearer.map(str::trim).filter(|t| !t.is_empty())?;
+    const OFFSET: u128 = 0x6c62_272e_07bb_0142_62b8_2175_6295_c58d;
+    const PRIME: u128 = 0x0000_0000_0100_0000_0000_0000_0000_013b;
+    let mut hash = OFFSET;
+    // 加固定域前缀，避免与其它同算法指纹在语义上混淆。
+    for b in b"simple-post-mcp-bearer\0".iter().chain(token.as_bytes()) {
+        hash ^= *b as u128;
+        hash = hash.wrapping_mul(PRIME);
+    }
+    Some(format!("{hash:032x}"))
 }
 
 /// 拷贝一份名单并按字典序排好。

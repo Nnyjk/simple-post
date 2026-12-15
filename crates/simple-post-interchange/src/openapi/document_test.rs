@@ -483,6 +483,113 @@ fn the_four_mappable_auth_kinds_become_security_schemes() {
     );
 }
 
+fn api_key(key: &str, in_location: ApiKeyLocation) -> IrEndpoint {
+    let mut endpoint = ep("e", HttpMethod::Get, "/e");
+    endpoint.auth = AuthConfig {
+        kind: AuthType::Apikey,
+        apikey: Some(ApiKeyAuth {
+            key: key.into(),
+            value: String::new(),
+            in_location,
+        }),
+        ..Default::default()
+    };
+    endpoint
+}
+
+fn security_scheme_name(doc: &Value, path: &str) -> String {
+    doc["paths"][path]["get"]["security"][0]
+        .as_object()
+        .expect("security 是一个 requirement 对象")
+        .keys()
+        .next()
+        .expect("requirement 里有一个 scheme 名")
+        .clone()
+}
+
+#[test]
+fn api_keys_with_the_same_name_but_different_locations_get_distinct_component_keys() {
+    let header = IrEndpoint {
+        path: "/a".into(),
+        ..api_key("X-Api-Key", ApiKeyLocation::Header)
+    };
+    let query = IrEndpoint {
+        path: "/b".into(),
+        name: "b".into(),
+        ..api_key("X-Api-Key", ApiKeyLocation::Query)
+    };
+    let header_again = IrEndpoint {
+        path: "/c".into(),
+        name: "c".into(),
+        ..api_key("X-Api-Key", ApiKeyLocation::Header)
+    };
+    let ex = one_module("m", vec![header, query, header_again]);
+    let doc = doc_of(&ex);
+    let schemes = doc["components"]["securitySchemes"]
+        .as_object()
+        .expect("有 securitySchemes");
+
+    let name_a = security_scheme_name(&doc, "/a");
+    let name_b = security_scheme_name(&doc, "/b");
+    let name_c = security_scheme_name(&doc, "/c");
+    assert_ne!(
+        name_a, name_b,
+        "同名同键但 in 不同的 apiKey 不能复用同一个 component key"
+    );
+    assert_eq!(name_a, name_c, "完全相同的 apiKey 配置应复用同一个 key");
+    assert_eq!(schemes[&name_a]["in"], "header");
+    assert_eq!(schemes[&name_b]["in"], "query");
+    assert_eq!(schemes[&name_b]["name"], "X-Api-Key");
+    assert_eq!(schemes.len(), 2, "两种配置各写一份");
+}
+
+#[test]
+fn colliding_scheme_bases_are_disambiguated_by_content_hash() {
+    // `X Api` 与 `X_Api` 规范化后是同一个 component 基名；不能共用定义。
+    // 另外 apiKey 的键名恰好叫 `bearerAuth` 时，也不能顶掉 http bearer 方案。
+    let sanitized_a = IrEndpoint {
+        path: "/a".into(),
+        ..api_key("X Api", ApiKeyLocation::Header)
+    };
+    let sanitized_b = IrEndpoint {
+        path: "/b".into(),
+        ..api_key("X_Api", ApiKeyLocation::Header)
+    };
+    let bearer_key = IrEndpoint {
+        path: "/c".into(),
+        ..api_key("bearerAuth", ApiKeyLocation::Header)
+    };
+    let bearer = IrEndpoint {
+        auth: AuthConfig {
+            kind: AuthType::Bearer,
+            bearer: Some(String::new()),
+            ..Default::default()
+        },
+        ..ep("d", HttpMethod::Get, "/d")
+    };
+    let ex = one_module("m", vec![sanitized_a, sanitized_b, bearer_key, bearer]);
+    let doc = doc_of(&ex);
+    let schemes = doc["components"]["securitySchemes"]
+        .as_object()
+        .expect("有 securitySchemes");
+
+    let name_a = security_scheme_name(&doc, "/a");
+    let name_b = security_scheme_name(&doc, "/b");
+    assert_ne!(name_a, name_b);
+    assert_eq!(schemes[&name_a]["name"], "X Api");
+    assert_eq!(schemes[&name_b]["name"], "X_Api");
+
+    let name_c = security_scheme_name(&doc, "/c");
+    let name_d = security_scheme_name(&doc, "/d");
+    assert_ne!(name_c, name_d);
+    assert_eq!(schemes[&name_c]["type"], "apiKey");
+    assert_eq!(
+        schemes[&name_d],
+        json!({ "type": "http", "scheme": "bearer" })
+    );
+    assert_eq!(schemes.len(), 4);
+}
+
 #[test]
 fn body_mode_picks_the_matching_media_type() {
     let ex = one_module(

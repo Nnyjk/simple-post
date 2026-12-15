@@ -47,8 +47,8 @@ fn every_case_matches_the_shared_sample() {
     let fixture = fixture();
     assert_eq!(
         fixture.cases.len(),
-        32,
-        "路径占位符样本必须恰好 32 条：条数变了说明夹具动了，两侧读取器都得跟着看"
+        36,
+        "路径占位符样本必须恰好 36 条：条数变了说明夹具动了，两侧读取器都得跟着看"
     );
 
     for case in &fixture.cases {

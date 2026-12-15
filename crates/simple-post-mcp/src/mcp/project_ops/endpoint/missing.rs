@@ -81,6 +81,7 @@ pub(crate) fn missing_pieces(
         headers: &detail.headers,
         body: &detail.body,
         auth: &detail.auth,
+        graphql: detail.graphql.as_ref(),
     };
     let names = simple_post_core::dynamic::list_names(&parts);
     if !names.is_empty() {

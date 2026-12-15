@@ -216,6 +216,36 @@ describe('applyRewrites — replaces the endpoint’s own path prefix in order',
     ];
     assert.equal(applyRewrites('/api/air/list', rules), '/v1/air/list');
   });
+
+  it('refuses targets that would change authority or inject query/fragment', () => {
+    const targets = [
+      'https://other.example/api',
+      '//other.example/api',
+      '@evil.example/api',
+      '.evil.example/api',
+      '/v1?x=1',
+      '/v1#frag',
+      '/v1\\evil',
+      '/v1\nx',
+      '/v1\u007f',
+    ];
+    for (const target of targets) {
+      assert.equal(
+        applyRewrites('/api/air/xxxxx', [rule('/api/air', target)]),
+        '/api/air/xxxxx',
+        target,
+      );
+    }
+  });
+
+  it('rewrites only the path and preserves authority, query and fragment', () => {
+    assert.equal(
+      applyRewrites('https://user:pass@h.example:8443/api/air/list?x=1#top', [
+        rule('/api/air', '/api/project-a/air'),
+      ]),
+      'https://user:pass@h.example:8443/api/project-a/air/list?x=1#top',
+    );
+  });
 });
 
 describe('normalizeRewriteFrom — the de-duplication key', () => {
@@ -247,6 +277,15 @@ describe('validateRewriteRules — local draft validation before persisting', ()
     const result = validateRewriteRules([rule('/api/air', 'https://other.example/api')]);
     assert.equal(result.hasError, true);
     assert.match(result.errorsByIndex[0], /协议|主机/);
+  });
+
+  it('flags a target that would change authority or inject query/fragment', () => {
+    const targets = ['@evil.example', '.evil.example', '/v1?x=1', '/v1#frag', '/v1\\x', '/v1\nx'];
+    for (const target of targets) {
+      const result = validateRewriteRules([rule('/api/air', target)]);
+      assert.equal(result.hasError, true, target);
+      assert.match(result.errorsByIndex[0], /单个 \/|查询串|片段/, target);
+    }
   });
 
   it('flags every row sharing a normalized start', () => {

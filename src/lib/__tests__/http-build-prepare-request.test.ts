@@ -49,6 +49,52 @@ describe('prepareRequest: base URL join', () => {
     assert.equal(r.url, '/users/1');
   });
 
+  it('keeps a leading absolute placeholder off the module base URL', () => {
+    // 占位符就是请求自己的主机（`{{baseUrl}}/users`）；拼到模块地址后会把请求和凭据
+    // 发去另一台主机。
+    const env = {
+      ...ENV,
+      variables: { ...ENV.variables, baseUrl: 'https://gateway.example.com/api' },
+    };
+    const r = prepareRequest(
+      prep({
+        baseUrl: 'https://other-module.example.com',
+        urlPath: '{{baseUrl}}/users',
+        env,
+      }),
+    );
+    assert.equal(r.url, 'https://gateway.example.com/api/users');
+    assert.deepEqual(r.missingVars, []);
+  });
+
+  it('keeps joining a leading placeholder when the variable is missing', () => {
+    // 变量还没解析出来时不算绝对地址：沿用原有拼接与缺值报告顺序。
+    const r = prepareRequest(
+      prep({
+        baseUrl: 'https://other-module.example.com',
+        urlPath: '{{baseUrl}}/users',
+        env: ENV,
+      }),
+    );
+    assert.equal(r.url, 'https://other-module.example.com/{{baseUrl}}/users');
+    assert.deepEqual(r.missingVars, ['baseUrl']);
+  });
+
+  it('still joins a placeholder that resolves to a relative prefix', () => {
+    const env = {
+      ...ENV,
+      variables: { ...ENV.variables, prefix: '/api' },
+    };
+    const r = prepareRequest(
+      prep({
+        baseUrl: 'https://api.example.com',
+        urlPath: '{{prefix}}/users',
+        env,
+      }),
+    );
+    assert.equal(r.url, 'https://api.example.com/api/users');
+  });
+
   it('resolves {{var}} after joining, including inside the base URL', () => {
     // 先 join 再解析，而不是先解析再 join：环境自己的 base URL 也是模板，只解析 path
     // 会让 `https://{{host}}/v1` 留在半替换状态

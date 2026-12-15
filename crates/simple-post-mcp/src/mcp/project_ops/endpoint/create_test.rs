@@ -761,3 +761,55 @@ async fn endpoint_create_mints_ids_for_response_definitions() {
     assert_eq!(d.responses[0].content_type, "application/json");
     assert_eq!(d.responses[0].example.as_deref(), Some("{\"id\":1}"));
 }
+
+/// body / auth / protocol / graphql 的校验都必须在建路径集合之前完成：
+/// 任何一项被拒都不该在树上留下孤儿集合。
+#[tokio::test]
+async fn endpoint_create_validates_body_auth_and_protocol_before_creating_collections() {
+    let (st, _) = fixture();
+    let cases = [
+        (
+            serde_json::json!({ "body_mode": "yaml", "body_content": "a: 1" }),
+            "body",
+        ),
+        (
+            serde_json::json!({
+                "body_mode": "json",
+                "body_content": "{\"$schema\":\"http://json-schema.org/draft-07/schema#\",\"type\":\"object\"}"
+            }),
+            "body_content",
+        ),
+        (serde_json::json!({ "auth_type": "bearer" }), "bearer token"),
+        (serde_json::json!({ "protocol": "ftp" }), "protocol"),
+        (serde_json::json!({ "graphql": { "query": "" } }), "graphql"),
+    ];
+
+    for (extra, needle) in cases {
+        let mut args = serde_json::json!({
+            "module_id": "m_ep_fix",
+            "collection_path": "孤儿路径/子级",
+            "name": "invalid create",
+            "method": "GET",
+            "url": "/invalid"
+        });
+        args.as_object_mut()
+            .expect("object")
+            .extend(extra.as_object().expect("object").clone());
+
+        let res = tool_endpoint_create(&st, args).await;
+        let Err(AppError::Validation(msg)) = res else {
+            panic!("expected a Validation error for {extra}, got {res:?}");
+        };
+        assert!(msg.contains(needle), "got: {msg}");
+
+        let collections = simple_post_core::db::with_conn(&st.pool, |c| {
+            nodes::list_by_root_and_type(c, "p_ep_fix", ResourceNodeType::Collection)
+        })
+        .expect("list collections");
+        let names: Vec<&str> = collections.iter().map(|c| c.name.as_str()).collect();
+        assert!(
+            !names.contains(&"孤儿路径") && !names.contains(&"子级"),
+            "a rejected create for {extra} must not leave collections behind: {names:?}"
+        );
+    }
+}

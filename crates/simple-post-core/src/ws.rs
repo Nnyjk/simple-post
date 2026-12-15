@@ -24,10 +24,14 @@ use tokio_tungstenite::Connector;
 
 use crate::domain::TlsSettings;
 use crate::error::AppError;
-use crate::http_executor::{check_url, OutboundPolicy, UrlVerdict};
+use crate::http_executor::{check_url, checked_target_addrs, OutboundPolicy, UrlVerdict};
 
 /// 建连超时。与 `http_executor` 的总超时不是一回事：WS 建连之后要一直开着。
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// 单次写入或发送关闭帧的超时。对端不读导致 TCP 发送缓冲区满时，没有它整个命令循环
+/// （包括后续的 `Close`）会被一条卡住的 `send` 永远占着。
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// 上行队列的容量。写循环跟不上时，无界队列会把待发帧堆在内存里；有界取 256（与下行
 /// 队列同量级），满时 `try_send` 立刻报错而不是让调用方挂住。
@@ -102,6 +106,28 @@ pub fn connect(
     tls: Option<TlsSettings>,
     sink: WsSink,
 ) {
+    connect_with_policy(
+        id,
+        url,
+        headers,
+        protocols,
+        tls,
+        sink,
+        OutboundPolicy::from_env(),
+    )
+}
+
+/// 同 [`connect`]，但显式传入出站策略。生产入口用环境读取的策略；测试直接用它验证
+/// 严格策略下的拒绝路径，不必改动进程级环境变量。
+pub(crate) fn connect_with_policy(
+    id: String,
+    url: String,
+    headers: Vec<(String, String)>,
+    protocols: Vec<String>,
+    tls: Option<TlsSettings>,
+    sink: WsSink,
+    policy: OutboundPolicy,
+) {
     let (tx, rx) = mpsc::channel(UPLINK_CAPACITY);
     let own = tx.clone();
     // 同 id 的旧会话先让位：渲染层重连时沿用同一个 id。旧任务自己握着 `own` 一份强引用，
@@ -124,6 +150,7 @@ pub fn connect(
             headers,
             protocols,
             tls,
+            policy,
         },
         sink,
         rx,
@@ -218,6 +245,37 @@ fn emit(sink: &mut WsSink, event: WsEvent) -> bool {
     sink(event)
 }
 
+/// 写出一帧失败的两类原因：连接已坏，或写入超时（对端不读、发送缓冲区满）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteFailure {
+    Closed,
+    Timeout,
+}
+
+/// 带超时地写一帧。`run_session` 的每条上行写都走这里，故一条卡住的写不会占住命令
+/// 循环、拖死后续的 `Close` 与会话清理。
+async fn write_with_timeout<S>(
+    write: &mut S,
+    message: Message,
+    timeout: Duration,
+) -> Result<(), WriteFailure>
+where
+    S: futures_util::Sink<Message, Error = tokio_tungstenite::tungstenite::Error> + Unpin,
+{
+    match tokio::time::timeout(timeout, write.send(message)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(_)) => Err(WriteFailure::Closed),
+        Err(_) => Err(WriteFailure::Timeout),
+    }
+}
+
+fn write_timeout_event() -> WsEvent {
+    WsEvent::Error {
+        kind: "timeout".into(),
+        message: format!("WebSocket 写入超过 {} 秒", WRITE_TIMEOUT.as_secs()),
+    }
+}
+
 /// 一次建连要带的东西。参数多了之后单独成结构，`run_session` 才好读。
 struct SessionSpec {
     id: String,
@@ -225,6 +283,7 @@ struct SessionSpec {
     headers: Vec<(String, String)>,
     protocols: Vec<String>,
     tls: Option<TlsSettings>,
+    policy: OutboundPolicy,
 }
 
 async fn run_session(
@@ -239,6 +298,7 @@ async fn run_session(
         headers,
         protocols,
         tls,
+        policy,
     } = spec;
     if !emit(
         &mut sink,
@@ -251,18 +311,35 @@ async fn run_session(
     }
 
     // 与 SSE 走同一条出站策略：WS 也不能被当成打到内网（含 169.254.169.254 的云元数据）的
-    // 通道。必须赶在拨号之前；此时 `connecting` 已经报过，故这里只报错、不补 `closed`。
-    if let UrlVerdict::Refused(reason) = check_ws_url(&url, OutboundPolicy::from_env()) {
-        emit(
-            &mut sink,
-            WsEvent::Error {
-                kind: "protocol".into(),
-                message: reason,
-            },
-        );
-        finish(&id, &own);
-        return;
-    }
+    // 通道。严格策略下先解析主机名并校验全部地址，后续直接在这些地址上拨号；必须赶在拨号
+    // 之前；此时 `connecting` 已经报过，故这里只报错、不补 `closed`。
+    let resolved = match tokio::time::timeout(CONNECT_TIMEOUT, check_ws_url_resolved(&url, policy))
+        .await
+    {
+        Err(_) => {
+            emit(
+                &mut sink,
+                WsEvent::Error {
+                    kind: "timeout".into(),
+                    message: format!("WebSocket 主机名解析超过 {} 秒", CONNECT_TIMEOUT.as_secs()),
+                },
+            );
+            finish(&id, &own);
+            return;
+        }
+        Ok(Err(reason)) => {
+            emit(
+                &mut sink,
+                WsEvent::Error {
+                    kind: "protocol".into(),
+                    message: reason,
+                },
+            );
+            finish(&id, &own);
+            return;
+        }
+        Ok(Ok(addrs)) => addrs,
+    };
 
     let request = match build_request(&url, &headers, &protocols) {
         Ok(request) => request,
@@ -295,15 +372,25 @@ async fn run_session(
         }
     };
 
-    let handshake = tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        tokio_tungstenite::connect_async_tls_with_config(
-            request,
-            Some(WebSocketConfig::default()),
-            false,
-            connector,
-        ),
-    )
+    let config = Some(WebSocketConfig::default());
+    let handshake = tokio::time::timeout(CONNECT_TIMEOUT, async {
+        match resolved {
+            // 默认策略保持原路径：不预解析，交给 tokio-tungstenite 自己连。
+            None => {
+                tokio_tungstenite::connect_async_tls_with_config(request, config, false, connector)
+                    .await
+            }
+            // 严格策略：只拨已经校验过的地址，不再做第二次 DNS 查询（消除解析与拨号之间
+            // 的 rebinding 窗口）。TLS 的 server name 仍从请求 URL 取。
+            Some(addrs) => {
+                let tcp = tokio::net::TcpStream::connect(addrs.as_slice())
+                    .await
+                    .map_err(tokio_tungstenite::tungstenite::Error::Io)?;
+                tokio_tungstenite::client_async_tls_with_config(request, tcp, config, connector)
+                    .await
+            }
+        }
+    })
     .await;
 
     let ws = match handshake {
@@ -351,7 +438,18 @@ async fn run_session(
                 let Some(command) = command else { break };
                 match command {
                     Command::Text(text) => {
-                        if write.send(Message::Text(text.clone().into())).await.is_err() {
+                        if let Err(failure) = write_with_timeout(
+                            &mut write,
+                            Message::Text(text.clone().into()),
+                            WRITE_TIMEOUT,
+                        )
+                        .await
+                        {
+                            if failure == WriteFailure::Timeout {
+                                emit(&mut sink, write_timeout_event());
+                                finish(&id, &own);
+                                return;
+                            }
                             break;
                         }
                         let bytes = text.len() as u64;
@@ -367,7 +465,18 @@ async fn run_session(
                         }
                     }
                     Command::Binary(bytes) => {
-                        if write.send(Message::Binary(bytes.clone().into())).await.is_err() {
+                        if let Err(failure) = write_with_timeout(
+                            &mut write,
+                            Message::Binary(bytes.clone().into()),
+                            WRITE_TIMEOUT,
+                        )
+                        .await
+                        {
+                            if failure == WriteFailure::Timeout {
+                                emit(&mut sink, write_timeout_event());
+                                finish(&id, &own);
+                                return;
+                            }
                             break;
                         }
                         let size = bytes.len() as u64;
@@ -387,7 +496,14 @@ async fn run_session(
                             code: tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode::from(code.unwrap_or(1000)),
                             reason: reason.clone().into(),
                         };
-                        let _ = write.send(Message::Close(Some(frame))).await;
+                        // 关闭帧同样限时：对端不读时不能把收尾卡死。超时也照常报 `Closed`，
+                        // 本地会话终止即可，不再等远端确认。
+                        let _ = write_with_timeout(
+                            &mut write,
+                            Message::Close(Some(frame)),
+                            WRITE_TIMEOUT,
+                        )
+                        .await;
                         close_event = Some(WsEvent::Closed { code: Some(code.unwrap_or(1000)), reason, at: now_ms() });
                         break;
                     }
@@ -431,7 +547,15 @@ async fn run_session(
                     }
                     // Ping 要回 Pong；Pong 与其它协议消息对渲染层没有意义。
                     Some(Ok(Message::Ping(payload))) => {
-                        if write.send(Message::Pong(payload)).await.is_err() {
+                        if let Err(failure) =
+                            write_with_timeout(&mut write, Message::Pong(payload), WRITE_TIMEOUT)
+                                .await
+                        {
+                            if failure == WriteFailure::Timeout {
+                                emit(&mut sink, write_timeout_event());
+                                finish(&id, &own);
+                                return;
+                            }
                             break;
                         }
                     }
@@ -473,14 +597,30 @@ fn finish(id: &str, own: &mpsc::Sender<Command>) {
 
 /// 与 SSE / 普通发送同一条出站判定，只是 WS 的 scheme 不同。
 ///
-/// [`check_url`] 的入口是 HTTP，只认 `http`/`https`；换成等价的那一对再过它，两条路对
-/// 「能连到哪」就不会各说各话。拒绝理由里再换回调用方给的 URL，面板显示的是他真正填的那条。
+/// [`check_url`] 的入口是 HTTP，只认 `http`/`https`；换成等价的那一对再过它。
+/// 测试用这个同步入口核对 scheme 与拒绝理由的替换。
+#[cfg(test)]
 fn check_ws_url(url: &str, policy: OutboundPolicy) -> UrlVerdict {
     let probe = http_probe(url);
     match check_url(&probe, policy) {
         UrlVerdict::Refused(reason) => UrlVerdict::Refused(reason.replace(&probe, url)),
         UrlVerdict::Allowed => UrlVerdict::Allowed,
     }
+}
+
+/// 严格策略下解析并校验 WS 主机名的全部地址，返回可直接拨号的地址列表（默认策略返回
+/// `None`，沿用原路径）；拒绝理由里显示调用方给的 `ws://`/`wss://` URL。
+async fn check_ws_url_resolved(
+    url: &str,
+    policy: OutboundPolicy,
+) -> Result<Option<Vec<std::net::SocketAddr>>, String> {
+    let probe = http_probe(url);
+    if let UrlVerdict::Refused(reason) = check_url(&probe, policy) {
+        return Err(reason.replace(&probe, url));
+    }
+    checked_target_addrs(&probe, policy)
+        .await
+        .map_err(|reason| reason.replace(&probe, url))
 }
 
 /// 把 `ws`/`wss` 换成 `http`/`https`，其余原样。scheme 大小写不敏感（RFC 3986 3.1），故按

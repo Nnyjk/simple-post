@@ -5,21 +5,11 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::{reject_unknown_patch_fields, require_node_kind};
 use crate::mcp::{arg_str, AppState, CallToolResult};
 use crate::tool_fn;
 use simple_post_core::domain::{ResourceNodePatch, ResourceNodeType};
 use simple_post_core::error::AppError;
-
-/// 解析节点所属项目，供按项目的那扇门使用。
-///
-/// 绝不能写死字面量 "global"：它不是项目 id，会拿「无此行时的默认 `ReadCall`」
-/// 去比写工具要求的 `Full`，于是每次调用都被拒，而工具看起来注册得好好的。
-/// `root_id` 已反规范化在每一行上，正确答案就是一次索引读，不必回溯父链。
-fn owning_project(pool: &simple_post_core::db::DbPool, node_id: &str) -> Result<String, AppError> {
-    simple_post_core::db::with_conn(pool, |c| {
-        simple_post_core::db::nodes::root_id_of(c, node_id)
-    })
-}
 
 #[derive(Debug, Deserialize)]
 pub(super) struct CollectionCreateArgs {
@@ -69,10 +59,9 @@ pub(super) fn register(v: &mut Vec<crate::mcp::ToolEntry>) {
     });
     v.push(crate::mcp::ToolEntry {
         name: "collection_create",
-        description: "Create a collection. Give it a `name` for one collection under \
-                       the module (or under `parent_collection_id`), or a `path` like \
-                       \"订单/明细\" to create the whole chain at once. Every level on the \
-                       way is created when missing and reused when it already exists.",
+        description: "Create a collection under the module (or `parent_collection_id`) \
+                       by `name`, or with a `path` like \"订单/明细\" to create the whole \
+                       chain. Missing levels are created.",
         schema: json!({
             "type": "object",
             "properties": {
@@ -103,12 +92,14 @@ pub(super) fn register(v: &mut Vec<crate::mcp::ToolEntry>) {
                 "collection_id": { "type": "string" },
                 "patch": {
                     "type": "object",
+                    "description": "Fields to change. `null` clears a nullable field.",
                     "properties": {
                         "name": { "type": "string" },
-                        "description": { "type": "string" },
-                        "parentCollectionId": { "type": ["string", "null"] }
+                        "description": { "type": ["string", "null"] },
+                        "parentCollectionId": { "type": ["string", "null"] },
+                        "sortOrder": { "type": "integer" }
                     },
-                    "additionalProperties": true
+                    "additionalProperties": false
                 }
             },
             "required": ["collection_id", "patch"],
@@ -151,12 +142,11 @@ pub(super) async fn tool_collection_list(
 ) -> Result<CallToolResult, AppError> {
     let a: super::ModuleIdArgs = serde_json::from_value(args)
         .map_err(|e| AppError::Validation(format!("collection_list args: {e}")))?;
-    crate::mcp::check_permission(
-        &state.pool,
-        &owning_project(&state.pool, &a.module_id)?,
-        "collection_list",
-    )
-    .await?;
+    let module_node = simple_post_core::db::with_conn(&state.pool, |c| {
+        simple_post_core::db::nodes::get(c, &a.module_id)
+    })?;
+    require_node_kind("collection_list", &module_node, &[ResourceNodeType::Module])?;
+    crate::mcp::check_permission(&state.pool, &module_node.root_id, "collection_list").await?;
     // 取模块的整棵子树：嵌套集合的父级是另一个集合，「这个模块下的集合」不是一跳
     // 父级就能匹配上的。
     let subtree = simple_post_core::db::with_conn(&state.pool, |c| {
@@ -165,11 +155,10 @@ pub(super) async fn tool_collection_list(
     let in_subtree: std::collections::HashSet<&String> = subtree.iter().collect();
     // 走 `root_id` 索引读该项目的集合再按子树收窄，代价与项目规模成正比，
     // 而不是全表扫。
-    let project = owning_project(&state.pool, &a.module_id)?;
     let cols = simple_post_core::db::with_conn(&state.pool, |c| {
         simple_post_core::db::nodes::list_by_root_and_type(
             c,
-            &project,
+            &module_node.root_id,
             ResourceNodeType::Collection,
         )
     })?;
@@ -205,13 +194,24 @@ pub(super) async fn tool_collection_create(
         .parent_collection_id
         .clone()
         .or_else(|| Some(a.module_id.clone()));
+    let parent_node = simple_post_core::db::with_conn(&state.pool, |c| {
+        simple_post_core::db::nodes::get(c, parent_id.as_deref().unwrap_or_default())
+    })?;
+    if a.parent_collection_id.is_some() {
+        require_node_kind(
+            "collection_create",
+            &parent_node,
+            &[ResourceNodeType::Collection],
+        )?;
+    } else {
+        require_node_kind(
+            "collection_create",
+            &parent_node,
+            &[ResourceNodeType::Module],
+        )?;
+    }
     // 按「将来拥有这个新集合的项目」过门，也就是父节点所属的项目。
-    crate::mcp::check_permission(
-        &state.pool,
-        &owning_project(&state.pool, parent_id.as_deref().unwrap_or_default())?,
-        "collection_create",
-    )
-    .await?;
+    crate::mcp::check_permission(&state.pool, &parent_node.root_id, "collection_create").await?;
 
     // 两条写法：给 `path` 就按路径逐级找或建；给 `name` 就建一个。
     let (id, created_collections) = match a.path.as_deref().filter(|p| !p.trim().is_empty()) {
@@ -266,25 +266,51 @@ pub(super) async fn tool_collection_create(
     Ok(CallToolResult::json(out))
 }
 
+const COLLECTION_PATCH_FIELDS: &[&str] = &[
+    "name",
+    "description",
+    "parentCollectionId",
+    "parentId",
+    "parent_collection_id",
+    "parent_id",
+    "sortOrder",
+    "sort_order",
+];
+
 /// 把 `collection_update` 的补丁读成 [`ResourceNodePatch`]。
 ///
 /// 字段出现但类型不对必须报错：静默当成「清空」会让调用方以为改成功了，而库里那一列
-/// 变成了空值。缺场的字段保持不动（`None`）。
+/// 变成了空值。缺场的字段保持不动（`None`）。字段名两种拼写都收（schema 的
+/// camelCase 与 snake_case 别名）。
 fn parse_patch(patch: Option<&Value>) -> Result<ResourceNodePatch, AppError> {
-    let mut out = ResourceNodePatch::default();
-    let Some(patch) = patch else { return Ok(out) };
-    if patch.is_null() {
-        return Ok(out);
-    }
+    let Some(patch) = patch.filter(|p| !p.is_null()) else {
+        return Err(AppError::Validation(
+            "collection_update expects a non-empty `patch` object".into(),
+        ));
+    };
     let Some(map) = patch.as_object() else {
         return Err(AppError::Validation(
             "collection_update: `patch` must be an object".into(),
         ));
     };
+    reject_unknown_patch_fields("collection_update", patch, COLLECTION_PATCH_FIELDS)?;
+    if map.is_empty() {
+        return Err(AppError::Validation(
+            "collection_update was given an empty patch: name at least one field to change".into(),
+        ));
+    }
+    let mut out = ResourceNodePatch::default();
     fn wrong(field: &str, expected: &str) -> AppError {
         AppError::Validation(format!(
             "collection_update: `patch.{field}` must be {expected}"
         ))
+    }
+    fn pick<'a>(
+        map: &'a serde_json::Map<String, Value>,
+        keys: &[&'static str],
+    ) -> Option<(&'static str, &'a Value)> {
+        keys.iter()
+            .find_map(|key| map.get(*key).map(|value| (*key, value)))
     }
     if let Some(v) = map.get("name") {
         out.name = Some(
@@ -300,20 +326,24 @@ fn parse_patch(patch: Option<&Value>) -> Result<ResourceNodePatch, AppError> {
             _ => return Err(wrong("description", "a string or null")),
         });
     }
-    // 线上名字是 `parentCollectionId`；`ResourceNodePatch` 的字段叫 `parentId`。
-    // 两种写法都收，省得调用方按域类型的字段名写就被当成没给。
-    if let Some(v) = map
-        .get("parentCollectionId")
-        .or_else(|| map.get("parentId"))
-    {
+    // 线上规范名是 `parentCollectionId`；`parentId` 是域类型字段名，snake_case 是别名。
+    if let Some((key, v)) = pick(
+        map,
+        &[
+            "parentCollectionId",
+            "parentId",
+            "parent_collection_id",
+            "parent_id",
+        ],
+    ) {
         out.parent_id = Some(match v {
             Value::Null => None,
             Value::String(s) => Some(s.clone()),
-            _ => return Err(wrong("parentCollectionId", "a string or null")),
+            _ => return Err(wrong(key, "a string or null")),
         });
     }
-    if let Some(v) = map.get("sortOrder") {
-        out.sort_order = Some(v.as_i64().ok_or_else(|| wrong("sortOrder", "an integer"))?);
+    if let Some((key, v)) = pick(map, &["sortOrder", "sort_order"]) {
+        out.sort_order = Some(v.as_i64().ok_or_else(|| wrong(key, "an integer"))?);
     }
     Ok(out)
 }
@@ -324,6 +354,10 @@ pub(super) async fn tool_collection_update(
 ) -> Result<CallToolResult, AppError> {
     let a: CollectionUpdateArgs = serde_json::from_value(args)
         .map_err(|e| AppError::Validation(format!("collection_update args: {e}")))?;
+    let node = simple_post_core::db::with_conn(&state.pool, |c| {
+        simple_post_core::db::nodes::get(c, &a.collection_id)
+    })?;
+    require_node_kind("collection_update", &node, &[ResourceNodeType::Collection])?;
     let patch = parse_patch(a.patch.as_ref())?;
     // 归属与权限都在写事务里读、判：`nodes::update` 在同一个事务里读目标父的归属，
     // 分成两次连接时，另一个写者可以在这中间把父级移走，于是放行的是旧项目而写进的是
@@ -350,12 +384,11 @@ pub(super) async fn tool_collection_delete(
     args: Value,
 ) -> Result<CallToolResult, AppError> {
     let collection_id = arg_str(&args, "collection_id")?.to_string();
-    crate::mcp::check_permission(
-        &state.pool,
-        &owning_project(&state.pool, &collection_id)?,
-        "collection_delete",
-    )
-    .await?;
+    let node = simple_post_core::db::with_conn(&state.pool, |c| {
+        simple_post_core::db::nodes::get(c, &collection_id)
+    })?;
+    require_node_kind("collection_delete", &node, &[ResourceNodeType::Collection])?;
+    crate::mcp::check_permission(&state.pool, &node.root_id, "collection_delete").await?;
     simple_post_core::db::with_tx(&state.pool, |c| {
         simple_post_core::db::nodes::delete(c, &collection_id)
     })?;
@@ -379,11 +412,23 @@ pub(super) async fn tool_collection_move(
     // 连接时，另一个写者可以在这中间把父级移走，于是放行的是旧项目而写进的是新项目。
     let required = simple_post_core::permissions::required_permission("collection_move");
     simple_post_core::db::with_tx(&state.pool, |c| {
-        let source = simple_post_core::db::nodes::root_id_of(c, &a.collection_id)?;
+        let source_node = simple_post_core::db::nodes::get(c, &a.collection_id)?;
+        require_node_kind(
+            "collection_move",
+            &source_node,
+            &[ResourceNodeType::Collection],
+        )?;
+        let source = source_node.root_id;
         simple_post_core::permissions::require(c, &source, required)?;
         // 目标父决定移动后的归属项目：跨项目时那个项目也得放行，否则一次移动就把
         // 整棵子树送进了无权写入的项目。
-        let target = simple_post_core::db::nodes::root_id_of(c, &new_parent)?;
+        let target_node = simple_post_core::db::nodes::get(c, &new_parent)?;
+        require_node_kind(
+            "collection_move",
+            &target_node,
+            &[ResourceNodeType::Module, ResourceNodeType::Collection],
+        )?;
+        let target = target_node.root_id;
         if target != source {
             simple_post_core::permissions::require(c, &target, required)?;
         }
