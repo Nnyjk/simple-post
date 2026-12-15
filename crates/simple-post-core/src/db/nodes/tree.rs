@@ -166,13 +166,11 @@ pub fn move_to_root(
         )));
     }
     // 否则一个打错的项目 id 会把子树归到没有任何项目行支撑的 root 下，此后永远没人能列出它。
-    let dest_exists: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
-            params![new_root_id],
-            |r| r.get(0),
-        )
-        .unwrap_or(false);
+    let dest_exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
+        params![new_root_id],
+        |r| r.get(0),
+    )?;
     if !dest_exists {
         return Err(AppError::NotFound(format!("project {new_root_id}")));
     }

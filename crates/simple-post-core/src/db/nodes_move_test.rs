@@ -239,6 +239,37 @@ fn move_to_root_rejects_an_unknown_project() {
 }
 
 #[test]
+fn create_propagates_a_database_error_while_checking_the_project() {
+    let (pool, dir) = fresh_pool();
+    {
+        let conn = rusqlite::Connection::open(dir.join("store.db")).expect("open");
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE projects;")
+            .expect("drop projects");
+    }
+    let err = db::with_conn(&pool, |c| create(c, &module("p1", "m_fail", 0), None)).unwrap_err();
+    assert!(
+        matches!(err, AppError::Sqlite(_)),
+        "db failure must not be masked as validation: {err:?}"
+    );
+}
+
+#[test]
+fn move_to_root_propagates_a_database_error_while_checking_the_destination() {
+    let (pool, dir) = fresh_pool();
+    put(&pool, &module("p1", "m1", 0), None);
+    {
+        let conn = rusqlite::Connection::open(dir.join("store.db")).expect("open");
+        conn.execute_batch("PRAGMA foreign_keys = OFF; DROP TABLE projects;")
+            .expect("drop projects");
+    }
+    let err = db::with_conn(&pool, |c| move_to_root(c, "m1", "p2", None)).unwrap_err();
+    assert!(
+        matches!(err, AppError::Sqlite(_)),
+        "db failure must not be reported as a missing destination: {err:?}"
+    );
+}
+
+#[test]
 fn list_children_returns_direct_children_only() {
     let (pool, _dir) = fresh_pool();
     put(&pool, &module("p1", "m1", 0), None);

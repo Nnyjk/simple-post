@@ -3,7 +3,7 @@ use crate::db;
 use crate::db::nodes;
 use crate::domain::{
     AuthConfig, EndpointDetail, HttpMethod, Project, RequestBody, ResourceNode, ResourceNodeType,
-    RESPONSE_HISTORY_KEEP_DEFAULT,
+    RESPONSE_HISTORY_KEEP_DEFAULT, RESPONSE_HISTORY_MAX_REQUEST_BODY_BYTES,
 };
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -197,6 +197,48 @@ fn the_request_snapshot_survives_the_round_trip() {
         Some(&sent),
         "the request that went out must come back byte for byte"
     );
+}
+
+#[test]
+fn oversized_request_body_is_clipped_before_it_is_persisted() {
+    let (pool, _dir) = fresh_pool();
+    let body = format!(
+        "{}尾",
+        "a".repeat(RESPONSE_HISTORY_MAX_REQUEST_BODY_BYTES - 1)
+    );
+    let sent = StoredRequestSnapshot {
+        body: Some(body),
+        ..request("https://example.test/api/things")
+    };
+    let stored = db::with_tx(&pool, |c| append(c, "e1", &resp(200, "ok"), Some(&sent))).unwrap();
+    assert_eq!(
+        stored
+            .request
+            .as_ref()
+            .and_then(|r| r.body.as_ref())
+            .map(String::len),
+        Some(RESPONSE_HISTORY_MAX_REQUEST_BODY_BYTES - 1),
+        "the returned snapshot must match the clipped row"
+    );
+    let back = db::with_conn(&pool, |c| list_by_endpoint(c, "e1")).unwrap();
+    assert_eq!(back[0].request, stored.request);
+    assert!(stored
+        .request
+        .as_ref()
+        .unwrap()
+        .body
+        .as_ref()
+        .unwrap()
+        .is_char_boundary(
+            stored
+                .request
+                .as_ref()
+                .unwrap()
+                .body
+                .as_ref()
+                .unwrap()
+                .len()
+        ));
 }
 
 #[test]

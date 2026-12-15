@@ -155,13 +155,15 @@ pub fn root_id_of(conn: &mut Connection, id: &str) -> Result<String, AppError> {
 pub fn module_id_of(conn: &mut Connection, id: &str) -> Result<Option<String>, AppError> {
     let found: Option<String> = conn
         .query_row(
-            "WITH RECURSIVE up(id, parent_id, type, depth) AS ( \
-                 SELECT id, parent_id, type, 0 FROM nodes WHERE id = ?1 \
-                 UNION ALL \
-                 SELECT p.id, p.parent_id, p.type, up.depth + 1 \
+            "WITH RECURSIVE up(id, parent_id, type) AS ( \
+                 SELECT p.id, p.parent_id, p.type \
+                 FROM nodes n JOIN nodes p ON p.id = n.parent_id \
+                 WHERE n.id = ?1 \
+                 UNION \
+                 SELECT p.id, p.parent_id, p.type \
                  FROM nodes p JOIN up ON p.id = up.parent_id \
              ) \
-             SELECT id FROM up WHERE type = 'module' AND depth > 0 LIMIT 1",
+             SELECT id FROM up WHERE type = 'module' LIMIT 1",
             params![id],
             |r| r.get(0),
         )

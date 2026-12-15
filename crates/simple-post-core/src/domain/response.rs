@@ -47,6 +47,9 @@ pub struct ApiResponse {
 /// 数据库侧封顶才是 `store.db` 不增长的原因，渲染器的 `MAX_HISTORY_PER_ENDPOINT` 只是镜像。
 pub const RESPONSE_HISTORY_KEEP_DEFAULT: i64 = 10;
 
+/// 单条已存请求体快照的硬上限（字节）。请求体发送上限可达 64 MiB，历史只留前 256 KiB。
+pub const RESPONSE_HISTORY_MAX_REQUEST_BODY_BYTES: usize = 256 * 1024;
+
 /// 单条已存响应体的硬上限（字节）。写入时裁剪，由 `ResponseHistoryEntry::body_truncated` 标记。
 ///
 /// 历史是便利功能，不是归档：上限把每个 endpoint 的最坏情况压到约 2.5 MB。

@@ -140,6 +140,16 @@ fn the_source_endpoint_name_is_joined_in() {
 }
 
 #[test]
+fn a_collection_is_not_a_valid_data_source_endpoint() {
+    let (pool, _dir) = fresh_pool();
+    let mut def = definition("d1", "sns");
+    def.source_endpoint_id = Some("c1".into());
+    def.source_inline_json = None;
+    let err = db::with_tx(&pool, |c| create(c, &def)).expect_err("非端点节点应该被拒");
+    assert!(matches!(err, crate::error::AppError::Validation(_)));
+}
+
+#[test]
 fn two_definitions_cannot_share_a_name() {
     let (pool, _dir) = fresh_pool();
     db::with_tx(&pool, |c| create(c, &definition("d1", "sns"))).expect("create");

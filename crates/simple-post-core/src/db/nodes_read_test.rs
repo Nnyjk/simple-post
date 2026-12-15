@@ -133,6 +133,27 @@ fn module_id_of_follows_an_endpoint_that_was_dragged_to_another_module() {
 }
 
 #[test]
+fn module_id_of_terminates_on_a_cyclic_parent_chain() {
+    let (pool, _dir) = fresh_pool();
+    put(&pool, &module("p1", "m1", 0), None);
+    put(&pool, &collection("p1", "c1", "m1", 0), None);
+    put(&pool, &collection("p1", "c2", "c1", 0), None);
+    // 损坏的库或直接 SQL 才可能造出环；UNION 去重保证查询终止。
+    db::with_conn(&pool, |c| {
+        c.execute("UPDATE nodes SET parent_id = 'c2' WHERE id = 'c1'", [])
+            .map_err(AppError::Sqlite)?;
+        c.execute("UPDATE nodes SET parent_id = 'c1' WHERE id = 'c2'", [])
+            .map_err(AppError::Sqlite)?;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        db::with_conn(&pool, |c| module_id_of(c, "c1")).unwrap(),
+        None
+    );
+}
+
+#[test]
 fn subtree_ids_walks_the_whole_closure() {
     let (pool, _dir) = fresh_pool();
     put(&pool, &module("p1", "m1", 0), None);

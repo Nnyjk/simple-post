@@ -25,6 +25,12 @@ pub(super) fn check_source_endpoint(
         }
         Err(e) => return Err(e),
     };
+    let kind = crate::db::nodes::type_of(conn, endpoint_id)?;
+    if kind != crate::domain::ResourceNodeType::Endpoint {
+        return Err(AppError::Validation(format!(
+            "数据源接口 {endpoint_id} 不是接口节点"
+        )));
+    }
     Ok(Some(project_id))
 }
 

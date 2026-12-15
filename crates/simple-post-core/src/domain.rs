@@ -46,6 +46,7 @@ pub use resource::{
 pub use response::{
     ApiResponse, ResponseHistoryEntry, StoredRequestSnapshot, StoredResponse,
     RESPONSE_HISTORY_KEEP_DEFAULT, RESPONSE_HISTORY_MAX_BODY_BYTES,
+    RESPONSE_HISTORY_MAX_REQUEST_BODY_BYTES,
 };
 pub use script::{
     AssertionResult, EnvSnapshot, EnvWrite, NodeScripts, NodeScriptsPatch, ScriptError,

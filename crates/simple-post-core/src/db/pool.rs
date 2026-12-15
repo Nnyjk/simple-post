@@ -28,6 +28,7 @@ pub fn init(data_dir: &Path) -> Result<DbPool, AppError> {
 
     // 先于任何连接发出：陈旧文件上开池，读会成功但表已非本构建所理解。
     let status = ensure_current_schema(&db_path)?;
+    harden_secret_permissions(data_dir, &db_path)?;
 
     let manager = SqliteConnectionManager::file(&db_path)
         .with_flags(OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE)
@@ -67,6 +68,24 @@ pub fn init(data_dir: &Path) -> Result<DbPool, AppError> {
     }
 
     Ok(pool)
+}
+
+/// Unix 上把应用目录与数据库收紧到仅当前用户可访问；库内保存环境变量与 OAuth2 凭据。
+#[cfg(unix)]
+fn harden_secret_permissions(data_dir: &Path, db_path: &Path) -> Result<(), AppError> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(data_dir, std::fs::Permissions::from_mode(0o700))
+        .map_err(AppError::Io)?;
+    if db_path.exists() {
+        std::fs::set_permissions(db_path, std::fs::Permissions::from_mode(0o600))
+            .map_err(AppError::Io)?;
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn harden_secret_permissions(_data_dir: &Path, _db_path: &Path) -> Result<(), AppError> {
+    Ok(())
 }
 
 /// 在池中取一条连接执行闭包。只读用它；写优先用 `with_tx`。PRAGMA（foreign_keys、
