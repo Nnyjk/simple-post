@@ -17,7 +17,7 @@ use serde_json::json;
 // `crate::mcp::key_value` 转发，那一处也服务 `api_call_endpoint` 的 `overrides`。
 
 pub(super) use simple_post_core::spec::input::{
-    build_auth, parse_body_mode, reject_schema_shaped_payload,
+    build_auth, check_auth_payload, parse_body_mode, reject_schema_shaped_payload,
 };
 pub(super) use simple_post_core::spec::input::{AUTH_TYPE_VALUES, BODY_MODE_VALUES};
 

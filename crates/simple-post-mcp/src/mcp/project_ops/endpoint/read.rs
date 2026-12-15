@@ -29,10 +29,19 @@ pub(super) async fn tool_endpoint_list(
     // 一个范围都不给时，这次读确实横跨所有项目，没有单一项目可依。那就明确拒绝，
     // 而不是编一个 id：跨项目的读，按项目那扇门表达不了；拿一个项目的授权去返回
     // 另一个项目的数据，比说不行更糟。
-    let owner_project = match collection_id.as_deref().or(module_id.as_deref()) {
-        Some(node_id) => Some(simple_post_core::db::with_conn(&state.pool, |c| {
-            simple_post_core::db::nodes::root_id_of(c, node_id)
-        })?),
+    let scope_node = match (collection_id.as_deref(), module_id.as_deref()) {
+        (Some(cid), _) => Some((cid, ResourceNodeType::Collection)),
+        (None, Some(mid)) => Some((mid, ResourceNodeType::Module)),
+        (None, None) => None,
+    };
+    let owner_project = match scope_node {
+        Some((node_id, expected)) => {
+            let node = simple_post_core::db::with_conn(&state.pool, |c| {
+                simple_post_core::db::nodes::get(c, node_id)
+            })?;
+            crate::mcp::project_ops::require_node_kind("endpoint_list", &node, &[expected])?;
+            Some(node.root_id)
+        }
         None => project_id.clone(),
     };
     let Some(owner_project) = owner_project else {
@@ -117,10 +126,19 @@ pub(super) async fn tool_endpoint_search(
     // 一个范围都不给就横跨项目，没有单一归属可授权，同样明确拒绝而不是编 id。
     // 另外注意这里传的是**本工具**的名字：传别的名字会让针对搜索的权限改动被拿去
     // 比另一行。
-    let owner_project = match a.collection_id.as_deref().or(a.module_id.as_deref()) {
-        Some(node_id) => Some(simple_post_core::db::with_conn(&state.pool, |c| {
-            simple_post_core::db::nodes::root_id_of(c, node_id)
-        })?),
+    let scope_node = match (a.collection_id.as_deref(), a.module_id.as_deref()) {
+        (Some(cid), _) => Some((cid, ResourceNodeType::Collection)),
+        (None, Some(mid)) => Some((mid, ResourceNodeType::Module)),
+        (None, None) => None,
+    };
+    let owner_project = match scope_node {
+        Some((node_id, expected)) => {
+            let node = simple_post_core::db::with_conn(&state.pool, |c| {
+                simple_post_core::db::nodes::get(c, node_id)
+            })?;
+            crate::mcp::project_ops::require_node_kind("endpoint_search", &node, &[expected])?;
+            Some(node.root_id)
+        }
         None => a.project_id.clone(),
     };
     let Some(owner_project) = owner_project else {
@@ -147,20 +165,17 @@ pub(super) async fn tool_endpoint_search(
             )
         })?,
     };
-    // `module_id` / `collection_id` 范围必须也收窄自由文本那一支，不只是无过滤那一支
-    // —— 否则门查的是模块所属项目，返回的结果却横跨所有项目，正是这道门要挡的
-    // 跨项目渗漏。
-    if a.q.as_deref().filter(|q| !q.is_empty()).is_some() {
-        if let Some(scope_id) = a.collection_id.as_deref().or(a.module_id.as_deref()) {
-            let scope_id = scope_id.to_string();
-            let subtree = simple_post_core::db::with_conn(&state.pool, |c| {
-                simple_post_core::db::nodes::subtree_ids(c, std::slice::from_ref(&scope_id))
-            })?;
-            let in_subtree: std::collections::HashSet<&String> = subtree.iter().collect();
-            nodes.retain(|n| in_subtree.contains(&n.id));
-        } else {
-            nodes.retain(|n| n.root_id == owner_project);
-        }
+    // `module_id` / `collection_id` 范围对两条分支都生效：否则无 `q` 时门查的是模块
+    // 所属项目，返回的却是整个项目的端点，collection/module 过滤形同虚设。
+    if let Some(scope_id) = a.collection_id.as_deref().or(a.module_id.as_deref()) {
+        let scope_id = scope_id.to_string();
+        let subtree = simple_post_core::db::with_conn(&state.pool, |c| {
+            simple_post_core::db::nodes::subtree_ids(c, std::slice::from_ref(&scope_id))
+        })?;
+        let in_subtree: std::collections::HashSet<&String> = subtree.iter().collect();
+        nodes.retain(|n| in_subtree.contains(&n.id));
+    } else {
+        nodes.retain(|n| n.root_id == owner_project);
     }
     nodes.retain(|n| n.kind == ResourceNodeType::Endpoint);
     let mut out = endpoint_resources(&state.pool, nodes)?;

@@ -171,6 +171,110 @@ async fn endpoint_search_gates_under_its_own_tool_name() {
     );
 }
 
+/// 不给 `q` 时也要应用 `module_id` / `collection_id` 范围，不能把整个项目的端点都
+/// 返回出去。
+#[tokio::test]
+async fn endpoint_search_applies_scope_filters_without_a_query() {
+    let st = state();
+    simple_post_core::db::with_tx(&st.pool, |c| {
+        projects::create(c, &bare_project("p_sc", "SC"))?;
+        projects::create(c, &bare_project("p_other", "Other"))?;
+        nodes::create(
+            c,
+            &node("p_sc", "m_sc", ResourceNodeType::Module, None),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node("p_sc", "c_one", ResourceNodeType::Collection, Some("m_sc")),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node("p_sc", "c_two", ResourceNodeType::Collection, Some("m_sc")),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node(
+                "p_sc",
+                "c_nested",
+                ResourceNodeType::Collection,
+                Some("c_one"),
+            ),
+            None,
+        )?;
+        for (id, parent) in [
+            ("e_one", "c_one"),
+            ("e_nested", "c_nested"),
+            ("e_two", "c_two"),
+        ] {
+            nodes::create(
+                c,
+                &node("p_sc", id, ResourceNodeType::Endpoint, Some(parent)),
+                Some(&bare_detail(id)),
+            )?;
+        }
+        nodes::create(
+            c,
+            &node("p_other", "m_other", ResourceNodeType::Module, None),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node(
+                "p_other",
+                "c_other",
+                ResourceNodeType::Collection,
+                Some("m_other"),
+            ),
+            None,
+        )?;
+        nodes::create(
+            c,
+            &node(
+                "p_other",
+                "e_other",
+                ResourceNodeType::Endpoint,
+                Some("c_other"),
+            ),
+            Some(&bare_detail("e_other")),
+        )?;
+        permissions::set(c, "p_sc", Permission::Full)?;
+        permissions::set(c, "p_other", Permission::Full)?;
+        Ok(())
+    })
+    .unwrap();
+
+    let ids_for = |res: Result<crate::mcp::CallToolResult, AppError>| {
+        let res = res.expect("search must succeed");
+        let crate::mcp::CallToolContent::Text { text } = &res.content[0];
+        let rows: Vec<serde_json::Value> = serde_json::from_str(text).expect("json rows");
+        let mut ids: Vec<String> = rows
+            .iter()
+            .map(|row| row["id"].as_str().expect("id").to_string())
+            .collect();
+        ids.sort();
+        ids
+    };
+
+    assert_eq!(
+        ids_for(tool_endpoint_search(&st, serde_json::json!({ "module_id": "m_sc" })).await),
+        vec!["e_nested", "e_one", "e_two"],
+        "module scope must exclude endpoints from other modules/projects"
+    );
+    assert_eq!(
+        ids_for(tool_endpoint_search(&st, serde_json::json!({ "collection_id": "c_one" })).await),
+        vec!["e_nested", "e_one"],
+        "collection scope must exclude sibling collections"
+    );
+    assert_eq!(
+        ids_for(tool_endpoint_search(&st, serde_json::json!({ "project_id": "p_sc" })).await),
+        vec!["e_nested", "e_one", "e_two"],
+        "project scope must exclude endpoints from other projects"
+    );
+}
+
 // =========================================================================
 // 4. 移动 —— `move_many` 会把整棵子树的 root_id 改成新父所属的项目，两侧都要过门
 // =========================================================================

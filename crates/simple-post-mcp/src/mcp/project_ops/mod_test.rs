@@ -720,3 +720,63 @@ async fn collection_update_rejects_a_patch_field_of_the_wrong_type() {
     let after = stored_node(&st, "c_src");
     assert_eq!(after.sort_order, 0, "被拒的更新不得留下半份改动");
 }
+
+#[tokio::test]
+async fn collection_update_rejects_missing_null_or_empty_patch() {
+    let st = state();
+    seed_move_projects(&st, Permission::Full, Permission::Full);
+
+    for args in [
+        serde_json::json!({ "collection_id": "c_src" }),
+        serde_json::json!({ "collection_id": "c_src", "patch": null }),
+        serde_json::json!({ "collection_id": "c_src", "patch": {} }),
+    ] {
+        let res = collection::tool_collection_update(&st, args.clone()).await;
+        assert!(
+            matches!(res, Err(AppError::Validation(_))),
+            "collection_update with {args} must be rejected, got {res:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn collection_update_rejects_unknown_patch_fields() {
+    let st = state();
+    seed_move_projects(&st, Permission::Full, Permission::Full);
+
+    let res = collection::tool_collection_update(
+        &st,
+        serde_json::json!({
+            "collection_id": "c_src",
+            "patch": { "bogusField": true, "name": "changed" }
+        }),
+    )
+    .await;
+    let Err(AppError::Validation(msg)) = res else {
+        panic!("expected a Validation error, got {res:?}");
+    };
+    assert!(msg.contains("bogusField"), "got: {msg}");
+    assert_eq!(stored_node(&st, "c_src").name, "n");
+}
+
+#[tokio::test]
+async fn collection_update_accepts_snake_case_patch_aliases() {
+    let st = state();
+    seed_move_projects(&st, Permission::Full, Permission::Full);
+
+    collection::tool_collection_update(
+        &st,
+        serde_json::json!({
+            "collection_id": "c_src",
+            "patch": { "parent_collection_id": "c_dst", "sort_order": 4, "name": "moved" }
+        }),
+    )
+    .await
+    .expect("snake_case aliases must be accepted");
+
+    let after = stored_node(&st, "c_src");
+    assert_eq!(after.parent_id.as_deref(), Some("c_dst"));
+    assert_eq!(after.root_id, "p_dst");
+    assert_eq!(after.sort_order, 4);
+    assert_eq!(after.name, "moved");
+}

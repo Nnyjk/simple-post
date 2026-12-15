@@ -9,18 +9,11 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use super::require_node_kind;
 use crate::mcp::{arg_str, AppState, CallToolResult};
 use crate::tool_fn;
 use simple_post_core::domain::{ResourceNodePatch, ResourceNodeType};
 use simple_post_core::error::AppError;
-
-/// 解析模块所属项目，供按项目的那扇门使用。模块是 `nodes` 行，所属项目就是反规范化
-/// 在行上的 `root_id` —— 一次索引读，不必回溯父链。
-fn owning_project(pool: &simple_post_core::db::DbPool, node_id: &str) -> Result<String, AppError> {
-    simple_post_core::db::with_conn(pool, |c| {
-        simple_post_core::db::nodes::root_id_of(c, node_id)
-    })
-}
 
 #[derive(Debug, Deserialize)]
 pub(super) struct ModuleCreateArgs {
@@ -169,12 +162,11 @@ pub(super) async fn tool_module_update(
 ) -> Result<CallToolResult, AppError> {
     let a: ModuleUpdateArgs = serde_json::from_value(args)
         .map_err(|e| AppError::Validation(format!("module_update args: {e}")))?;
-    crate::mcp::check_permission(
-        &state.pool,
-        &owning_project(&state.pool, &a.module_id)?,
-        "module_update",
-    )
-    .await?;
+    let node = simple_post_core::db::with_conn(&state.pool, |c| {
+        simple_post_core::db::nodes::get(c, &a.module_id)
+    })?;
+    require_node_kind("module_update", &node, &[ResourceNodeType::Module])?;
+    crate::mcp::check_permission(&state.pool, &node.root_id, "module_update").await?;
     let patch = ResourceNodePatch {
         name: a.name.clone(),
         // `module_update` 绝不改父级 —— 那是 `module_move` 的职责，且单独设门。
@@ -195,12 +187,11 @@ pub(super) async fn tool_module_delete(
     args: Value,
 ) -> Result<CallToolResult, AppError> {
     let module_id = arg_str(&args, "module_id")?.to_string();
-    crate::mcp::check_permission(
-        &state.pool,
-        &owning_project(&state.pool, &module_id)?,
-        "module_delete",
-    )
-    .await?;
+    let node = simple_post_core::db::with_conn(&state.pool, |c| {
+        simple_post_core::db::nodes::get(c, &module_id)
+    })?;
+    require_node_kind("module_delete", &node, &[ResourceNodeType::Module])?;
+    crate::mcp::check_permission(&state.pool, &node.root_id, "module_delete").await?;
     simple_post_core::db::with_tx(&state.pool, |c| {
         simple_post_core::db::nodes::delete(c, &module_id)
     })?;
@@ -219,6 +210,7 @@ pub(super) async fn tool_module_move(
     let module = simple_post_core::db::with_conn(&state.pool, |c| {
         simple_post_core::db::nodes::get(c, &a.module_id)
     })?;
+    require_node_kind("module_move", &module, &[ResourceNodeType::Module])?;
 
     // 两边都要过门：整棵子树会落进目标项目，源项目的写权限也不该把内容送出去。
     // 同项目内移动只查一次，两侧是同一个项目。判定与写入在同一个事务里（见下），否则
