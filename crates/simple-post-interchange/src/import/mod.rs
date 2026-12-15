@@ -184,15 +184,11 @@ fn root_indent(text: &str) -> Option<usize> {
 
 fn is_yaml_content_line(line: &str) -> bool {
     let trimmed = line.trim();
-    if trimmed.is_empty()
+    !(trimmed.is_empty()
         || trimmed.starts_with('#')
         || trimmed.starts_with('%')
         || trimmed.starts_with("---")
-        || trimmed.starts_with("...")
-    {
-        return false;
-    }
-    true
+        || trimmed.starts_with("..."))
 }
 
 fn leading_indent(line: &str) -> usize {
