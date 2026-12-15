@@ -333,3 +333,22 @@ async fn a_binary_body_is_the_uploaded_bytes() {
     let (head, body) = split_request(&captured);
     assert_eq!(body, b"\x00\x01\x02DATA\xff", "head: {head}");
 }
+
+#[tokio::test]
+async fn a_request_field_over_the_cap_is_rejected_with_413() {
+    // 信封字段有显式上限（测试里调小到 64 KiB），超限必须当场 413，而不是把整段读进内存。
+    let (addr, _dir) = serve_test_router().await;
+    let oversized = "x".repeat(super::UPLOAD_REQUEST_FIELD_LIMIT_BYTES + 1);
+    let form =
+        reqwest::multipart::Form::new().part("request", reqwest::multipart::Part::text(oversized));
+
+    let response = reqwest::Client::new()
+        .post(format!("http://{addr}/api/http/send-upload"))
+        .multipart(form)
+        .send()
+        .await
+        .expect("request completes");
+    assert_eq!(response.status(), 413);
+    let body: serde_json::Value = response.json().await.expect("json body");
+    assert_eq!(body["code"], "payload_too_large");
+}

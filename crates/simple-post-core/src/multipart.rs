@@ -439,6 +439,14 @@ fn assemble_inner(
         }
         head.extend_from_slice(b"\r\n");
         if let Some(ct) = part_content_type(part) {
+            // Content-Type 直接拼进分片头：任何 CR / LF（单独或成对）都会结束当前头行并
+            // 注入新的头，故拒绝而不是尝试清洗。
+            if ct.contains('\r') || ct.contains('\n') {
+                return Err(format!(
+                    "part `{}` has a Content-Type containing a line break, which is not allowed in a multipart header",
+                    part.name
+                ));
+            }
             head.extend_from_slice(b"Content-Type: ");
             head.extend_from_slice(ct.as_bytes());
             head.extend_from_slice(b"\r\n");

@@ -746,7 +746,6 @@ pub enum UrlVerdict {
 
 /// 判定为绝不该通过服务端代理抵达的 IP：loopback、RFC1918、link-local（含 169.254.169.254 处的
 /// 云元数据）、运营商级 NAT、以及 IPv6 unique-local。
-/// 此处**不**解析主机名：解析会在检查与拨号之间开出一个 DNS rebinding 窗口。
 fn is_forbidden_ip(ip: std::net::IpAddr) -> bool {
     match ip {
         std::net::IpAddr::V4(v4) => {
@@ -777,6 +776,10 @@ fn is_forbidden_ip(ip: std::net::IpAddr) -> bool {
 }
 
 /// 把 [`OutboundPolicy`] 施加到一个目标 URL 字符串上。
+///
+/// 这个同步入口只能检查 scheme 与 IP 字面量。开启 `block_private_net` 时，发送路径还要调
+/// [`check_url_resolved`]（或 `reqwest` 的自定义 DNS 解析器）把主机名解析后的每个地址也
+/// 过同一道 `is_forbidden_ip`，否则 `localhost` 与解析到私网的域名能绕过这道门。
 pub fn check_url(url: &str, policy: OutboundPolicy) -> UrlVerdict {
     // `reqwest::Url` 就是 `url` crate 的重导出，故这里不需要工作区里多一个依赖。
     let parsed = match reqwest::Url::parse(url) {
@@ -797,13 +800,11 @@ pub fn check_url(url: &str, policy: OutboundPolicy) -> UrlVerdict {
         return UrlVerdict::Allowed;
     }
 
-    // `host_str()` 保持 IPv6 的 `[::1]` 形态，故解析前先去掉方括号。不是 IP 字面量的名字被
-    // 原样放过：主机名在此**刻意**不被解析，因为解析会在这次检查与拨号之间开出一个
-    // DNS rebinding 窗口。
+    // `host_str()` 保持 IPv6 的 `[::1]` 形态，且可能带 zone identifier（`%25eth0`），
+    // 故解析前先去掉方括号再截掉 `%` 后面的部分。名字不在这里解析：同步检查不能等 DNS。
     let host_forbidden = parsed
         .host_str()
-        .map(|h| h.trim_start_matches('[').trim_end_matches(']'))
-        .and_then(|h| h.parse::<std::net::IpAddr>().ok())
+        .and_then(literal_ip)
         .map(is_forbidden_ip)
         .unwrap_or(false);
 
@@ -814,6 +815,107 @@ pub fn check_url(url: &str, policy: OutboundPolicy) -> UrlVerdict {
         ))
     } else {
         UrlVerdict::Allowed
+    }
+}
+
+/// 把 URL 主机字符串还原成 IP 字面量：去方括号与 IPv6 zone identifier。
+fn literal_ip(host: &str) -> Option<std::net::IpAddr> {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let bare = bare.split('%').next().unwrap_or(bare);
+    bare.parse::<std::net::IpAddr>().ok()
+}
+
+/// 解析到受禁地址时的统一人读理由。`label` 是 URL 或主机名。
+fn private_address_refusal(label: &str, ip: std::net::IpAddr) -> String {
+    format!(
+        "`{label}` resolves to a private, loopback or link-local address ({ip}), \
+         and SIMPLE_POST_BLOCK_PRIVATE_NET is enabled"
+    )
+}
+
+/// 用系统解析器把主机名解析成全部地址。解析失败与零地址都报错——严格策略下不能把
+/// 「现在解析不出来」当成「以后也连不到」。
+async fn resolve_host_addresses(host: &str) -> Result<Vec<std::net::SocketAddr>, String> {
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host, 0u16))
+        .await
+        .map_err(|e| format!("DNS resolution failed for `{host}`: {e}"))?
+        .collect();
+    if addrs.is_empty() {
+        return Err(format!("DNS resolution returned no addresses for `{host}`"));
+    }
+    Ok(addrs)
+}
+
+/// 检查一个 URL，并在严格策略下把**解析后的全部地址**都校验一遍。
+///
+/// 返回值是 `Ok(None)`（不需要预解析，默认策略）、`Ok(Some(addrs))`（严格策略下已校验
+/// 的地址，端口已按 URL 补好）或 `Err(reason)`（拒绝理由）。WebSocket 路径直接拿这些
+/// 地址拨号，不留第二次 DNS 查询的窗口；HTTP 路径由客户端上的 DNS 解析器逐跳校验。
+pub(crate) async fn checked_target_addrs(
+    url: &str,
+    policy: OutboundPolicy,
+) -> Result<Option<Vec<std::net::SocketAddr>>, String> {
+    if let UrlVerdict::Refused(reason) = check_url(url, policy) {
+        return Err(reason);
+    }
+    if !policy.block_private_net {
+        return Ok(None);
+    }
+
+    let parsed = reqwest::Url::parse(url).map_err(|e| format!("invalid URL `{url}`: {e}"))?;
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| format!("`{url}` has no host to resolve"))?;
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    if let Some(ip) = literal_ip(host) {
+        return Ok(Some(vec![std::net::SocketAddr::new(ip, port)]));
+    }
+
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let addrs = resolve_host_addresses(bare)
+        .await
+        .map_err(|e| format!("`{url}`: {e}"))?;
+    if let Some(addr) = addrs.iter().find(|a| is_forbidden_ip(a.ip())) {
+        return Err(private_address_refusal(url, addr.ip()));
+    }
+    Ok(Some(
+        addrs
+            .into_iter()
+            .map(|mut addr| {
+                addr.set_port(port);
+                addr
+            })
+            .collect(),
+    ))
+}
+
+/// [`check_url`] 的异步版本：严格策略下解析主机名并校验全部地址（含 IPv4 / IPv6 与
+/// zone identifier 字面量）。解析失败、零地址或任一地址受禁都拒绝；默认策略保持与原
+/// `check_url` 相同，只做 scheme 与字面量检查。
+pub async fn check_url_resolved(url: &str, policy: OutboundPolicy) -> UrlVerdict {
+    match checked_target_addrs(url, policy).await {
+        Ok(_) => UrlVerdict::Allowed,
+        Err(reason) => UrlVerdict::Refused(reason),
+    }
+}
+
+/// 挂在 `reqwest` 客户端上的 DNS 解析器：解析结果先过 `is_forbidden_ip`，返回的地址就是
+/// 客户端随后真正拨的那些，故 DNS rebinding 没有「检查一套地址、连接另一套」的窗口。
+/// 它同时覆盖初始请求与**重定向的每一跳**。
+struct PrivateNetResolver;
+
+impl reqwest::dns::Resolve for PrivateNetResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs = resolve_host_addresses(&host)
+                .await
+                .map_err(|msg| -> Box<dyn std::error::Error + Send + Sync> { msg.into() })?;
+            if let Some(addr) = addrs.iter().find(|a| is_forbidden_ip(a.ip())) {
+                return Err(private_address_refusal(&host, addr.ip()).into());
+            }
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
     }
 }
 
@@ -860,11 +962,13 @@ pub(crate) fn base_client_builder(
     // `User-Agent: Go-http-client/1.1`），界面上又没有任何地方能关掉它。
     // reqwest 的 `auto_sys_proxy` 默认打开，且 `hyper-util` 的 `client-proxy-system`
     // 会被工作区里别的 reqwest 版本合并进来，不显式关就是「桌面走代理、容器不走」。
-    crate::tls::apply_to_builder(
-        reqwest::Client::builder().redirect(redirect).no_proxy(),
-        &input.tls,
-    )
-    .map_err(|e| e.to_string())
+    let mut builder = reqwest::Client::builder().redirect(redirect).no_proxy();
+    if policy.block_private_net {
+        // 主机名在建立连接时解析一次，解析出的地址既校验又被真正拨号；重定向的每一跳
+        // 都重新走这里。只靠同步 `check_url` 会放过 `localhost` 与解析到私网的名字。
+        builder = builder.dns_resolver(Arc::new(PrivateNetResolver));
+    }
+    crate::tls::apply_to_builder(builder, &input.tls).map_err(|e| e.to_string())
 }
 
 /// 经 `reqwest` 发出真实 HTTP 请求，绕开浏览器 CORS。纯异步 I/O；无共享状态。
@@ -951,8 +1055,9 @@ pub async fn execute_with_uploads(
     let start = Instant::now();
     let progress = progress.map(Arc::new);
 
-    // check_url 在建客户端或碰网络之前就拒绝。
-    if let UrlVerdict::Refused(reason) = check_url(&input.url, policy) {
+    // check_url_resolved 在建客户端或碰网络之前就拒绝；严格策略下包含主机名解析后的
+    // 全部地址校验。
+    if let UrlVerdict::Refused(reason) = check_url_resolved(&input.url, policy).await {
         return HttpResult::err("network", reason);
     }
 

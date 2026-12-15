@@ -3,7 +3,9 @@
 //! 服务端用 `tokio_tungstenite::accept_async`：这里要验的正是协议本身（握手、帧、关闭码），
 //! 而不是我们自己的封装。
 
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -497,4 +499,119 @@ async fn a_plain_text_frame_still_goes_out() {
         events.lock().unwrap()
     );
     close(&id, Some(1000), "done").expect("close");
+}
+
+#[tokio::test]
+async fn resolved_ws_checks_replace_the_probe_with_the_ws_url() {
+    let strict = OutboundPolicy {
+        block_private_net: true,
+    };
+    match check_ws_url_resolved("ws://localhost:9/socket", strict).await {
+        Err(reason) => {
+            assert!(reason.contains("ws://localhost:9/socket"), "{reason}");
+            assert!(!reason.contains("http://"), "{reason}");
+            assert!(reason.contains("SIMPLE_POST_BLOCK_PRIVATE_NET"), "{reason}");
+        }
+        Ok(_) => panic!("localhost resolves to loopback and must be refused"),
+    }
+    assert!(
+        check_ws_url_resolved("ws://93.184.216.34:9/socket", strict)
+            .await
+            .expect("public literal allowed")
+            .is_some(),
+        "strict policy returns the validated addresses"
+    );
+    assert!(
+        check_ws_url_resolved("ws://localhost:9/socket", OutboundPolicy::default())
+            .await
+            .expect("default policy allows loopback")
+            .is_none(),
+        "default policy does not pre-resolve"
+    );
+}
+
+#[tokio::test]
+async fn a_hostname_resolving_to_loopback_is_refused_before_opening() {
+    let (events, sink) = collector();
+    connect_with_policy(
+        "ws-strict-host".into(),
+        "ws://localhost:9/socket".into(),
+        Vec::new(),
+        Vec::new(),
+        None,
+        sink,
+        OutboundPolicy {
+            block_private_net: true,
+        },
+    );
+    assert!(
+        wait_for(&events, |e| matches!(
+            e,
+            WsEvent::Error { kind, message }
+                if kind == "protocol" && message.contains("SIMPLE_POST_BLOCK_PRIVATE_NET")
+        ))
+        .await,
+        "应当报协议错误：{:?}",
+        events.lock().unwrap()
+    );
+    let snapshot = events.lock().unwrap().clone();
+    assert!(
+        !snapshot
+            .iter()
+            .any(|e| matches!(e, WsEvent::State { state } if state == "open")),
+        "被拒的主机名不该报 open：{snapshot:?}"
+    );
+    assert!(
+        !snapshot.iter().any(|e| matches!(e, WsEvent::Closed { .. })),
+        "被拒的主机名不走 closed：{snapshot:?}"
+    );
+}
+
+struct NeverReadySink;
+
+impl futures_util::Sink<Message> for NeverReadySink {
+    type Error = tokio_tungstenite::tungstenite::Error;
+
+    fn poll_ready(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Pending
+    }
+
+    fn start_send(self: Pin<&mut Self>, _item: Message) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Pending
+    }
+
+    fn poll_close(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Pending
+    }
+}
+
+#[tokio::test]
+async fn a_stalled_websocket_write_times_out_instead_of_blocking() {
+    let mut sink = NeverReadySink;
+    let started = tokio::time::Instant::now();
+    assert_eq!(
+        write_with_timeout(
+            &mut sink,
+            Message::Text("x".into()),
+            Duration::from_millis(20)
+        )
+        .await,
+        Err(WriteFailure::Timeout)
+    );
+    assert_eq!(
+        write_with_timeout(&mut sink, Message::Close(None), Duration::from_millis(20)).await,
+        Err(WriteFailure::Timeout)
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "超时必须及时释放命令循环"
+    );
+    assert!(
+        (Duration::from_secs(1)..=Duration::from_secs(60)).contains(&WRITE_TIMEOUT),
+        "写入超时应是一个合理的人读秒数：{WRITE_TIMEOUT:?}"
+    );
 }

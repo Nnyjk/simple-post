@@ -171,6 +171,22 @@ fn part_names_are_escaped_and_never_split_the_headers() {
 }
 
 #[test]
+fn part_content_type_with_a_line_break_is_rejected() {
+    for ct in [
+        "text/plain\r\nX-Injected: 1",
+        "text/plain\rX-Injected: 1",
+        "text/plain\nX-Injected: 1",
+    ] {
+        let mut part = text_part("f", "v");
+        part.content_type = Some(ct.to_string());
+        let err = assemble_with_boundary(&[part], "XYZ")
+            .expect_err("a Content-Type with CR or LF must be rejected");
+        assert!(err.contains("Content-Type"), "{err}");
+        assert!(err.contains("line break"), "{err}");
+    }
+}
+
+#[test]
 fn zero_parts_still_produce_a_well_formed_body() {
     let assembled = assemble_with_boundary(&[], "XYZ").expect("assemble");
     let bytes = read_all(assembled.body, CHUNK_BYTES).expect("read");
