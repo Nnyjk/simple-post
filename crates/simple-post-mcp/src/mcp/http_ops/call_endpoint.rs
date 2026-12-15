@@ -13,7 +13,7 @@ use simple_post_core::error::AppError;
 use super::args::CallEndpointArgs;
 use super::dynamic::resolve_dynamic_values;
 use super::input::{extract_endpoint_settings, resolve_tls_override};
-use super::send::{resolve_settings, send_resolved};
+use super::send::{resolve_settings_async, send_resolved};
 use super::unsupported_protocol;
 use super::EMPTY_PROJECT;
 
@@ -26,14 +26,18 @@ pub(super) async fn tool_api_call_endpoint(
     let endpoint_id = a.endpoint_id.clone();
 
     // 继承来的 Header 与鉴权在解析之前并进 detail：发送路径与预览路径读的是同一份合并结果。
-    let endpoint: EndpointDetail = simple_post_core::db::with_conn(&state.pool, |c| {
-        let mut detail = simple_post_core::db::endpoint_details::get(c, &endpoint_id)?;
+    let lookup_id = endpoint_id.clone();
+    let endpoint: EndpointDetail = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        let mut detail = simple_post_core::db::endpoint_details::get(c, &lookup_id)?;
         simple_post_core::inherit::apply(c, &mut detail)?;
         Ok(detail)
-    })?;
-    let project_id = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::nodes::root_id_of(c, &endpoint.node_id)
-    })?;
+    })
+    .await?;
+    let node_id = endpoint.node_id.clone();
+    let project_id = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::nodes::root_id_of(c, &node_id)
+    })
+    .await?;
     crate::mcp::check_permission(&state.pool, &project_id, "api_call_endpoint").await?;
 
     // SSE / WebSocket 是长连接会话，MCP 的调用没有「连接活着」这个概念，也无处收帧。
@@ -49,12 +53,19 @@ pub(super) async fn tool_api_call_endpoint(
 
     // 环境：这次调用点名的那个优先；没点名就取项目的默认环境（最早创建的那个）。
     // 端点行不绑定环境，故每一次调用都可以自己选一个。
-    let env = crate::mcp::resolve_env(&state.pool, a.environment_id.as_deref(), &project_id)?;
+    let env = crate::mcp::http_ops::resolve_env_async(
+        &state.pool,
+        a.environment_id.as_deref(),
+        &project_id,
+    )
+    .await?;
 
     let project = if !project_id.is_empty() {
-        simple_post_core::db::with_conn(&state.pool, |c| {
-            simple_post_core::db::projects::get(c, &project_id)
+        let project_lookup = project_id.clone();
+        crate::mcp::http_ops::db_async(&state.pool, move |c| {
+            simple_post_core::db::projects::get(c, &project_lookup)
         })
+        .await
         .ok()
     } else {
         None
@@ -74,9 +85,11 @@ pub(super) async fn tool_api_call_endpoint(
     // 别让它被一次查库改写。不补的结果是模块格子读不到，请求裸奔没有 base URL。
     let mut overrides = overrides;
     if overrides.module_id.is_none() {
-        overrides.module_id = simple_post_core::db::with_conn(&state.pool, |c| {
-            simple_post_core::db::nodes::module_id_of(c, &endpoint.node_id)
+        let node_id = endpoint.node_id.clone();
+        overrides.module_id = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+            simple_post_core::db::nodes::module_id_of(c, &node_id)
         })
+        .await
         .ok()
         .flatten();
     }
@@ -92,11 +105,12 @@ pub(super) async fn tool_api_call_endpoint(
         &dynamic,
     )?;
 
-    let settings = resolve_settings(
+    let settings = resolve_settings_async(
         &state.pool,
         extract_endpoint_settings(&a.settings_override),
-        a.settings_override.as_ref(),
-    );
+        a.settings_override.clone(),
+    )
+    .await;
 
     // HTTPS 出站设置：本次调用的临时覆盖压过端点自带的那一份，两档都缺席时继承
     // 全局默认。合成规则只有 `input::resolve_tls_override` 那一处。

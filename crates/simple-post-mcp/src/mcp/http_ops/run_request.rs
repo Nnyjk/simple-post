@@ -16,7 +16,7 @@ use super::input::{
     extract_settings, flatten_key_values, parse_auth, parse_body_mode, resolve_tls_override,
 };
 use super::project::project_for;
-use super::send::{resolve_settings, send_resolved};
+use super::send::{resolve_settings_async, send_resolved};
 
 pub(super) async fn tool_api_run_request(
     state: &AppState,
@@ -59,13 +59,18 @@ pub(super) async fn tool_api_run_request(
     // 点名的环境已被删掉时按「没有项目归属」处理，与下面 `resolve_env` 的降级一致；
     // 其余查询失败照原样传播——把它吞成 `None` 会让下面那道按项目的门整道跳过。
     let project_id: Option<String> = match a.env_id.as_deref() {
-        Some(env_id) => match simple_post_core::db::with_conn(&state.pool, |c| {
-            simple_post_core::db::environments::lookup_project_id(c, env_id)
-        }) {
-            Ok(pid) => Some(pid),
-            Err(AppError::NotFound(_)) => None,
-            Err(e) => return Err(e),
-        },
+        Some(env_id) => {
+            let env_id = env_id.to_string();
+            match crate::mcp::http_ops::db_async(&state.pool, move |c| {
+                simple_post_core::db::environments::lookup_project_id(c, &env_id)
+            })
+            .await
+            {
+                Ok(pid) => Some(pid),
+                Err(AppError::NotFound(_)) => None,
+                Err(e) => return Err(e),
+            }
+        }
         None => None,
     };
 
@@ -84,13 +89,14 @@ pub(super) async fn tool_api_run_request(
     // 项目都没有，于是没有默认环境可回落。那次请求没有 base URL、变量也不替换。
     //
     // 点名的环境已被删掉时同样当作没有环境，不让整次调用失败。
-    let env = crate::mcp::resolve_env(
+    let env = crate::mcp::http_ops::resolve_env_async(
         &state.pool,
         a.env_id.as_deref(),
         project_id.as_deref().unwrap_or(""),
-    )?;
+    )
+    .await?;
 
-    let project = project_for(&state.pool, project_id.as_deref());
+    let project = project_for(&state.pool, project_id.as_deref()).await;
 
     // 拼出的 `detail` 没有 `nodes` 行，故 `node_id` 是占位值 —— 解析器不用它。
     let detail = EndpointDetail {
@@ -133,11 +139,12 @@ pub(super) async fn tool_api_run_request(
         &dynamic,
     )?;
 
-    let settings = resolve_settings(
+    let settings = resolve_settings_async(
         &state.pool,
         extract_settings(&a.settings_override, &a),
-        a.settings_override.as_ref(),
-    );
+        a.settings_override.clone(),
+    )
+    .await;
 
     // HTTPS 出站设置：临时请求没有端点，故只有本次调用的临时覆盖这一档；它缺席时
     // 继承全局默认。

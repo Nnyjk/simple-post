@@ -199,10 +199,35 @@ async fn run_http_transport(client: WebClient, cap: CapabilityOverride, port: u1
         }
     }
 
+    async fn bridge_guard(
+        headers: axum::http::HeaderMap,
+        request: axum::extract::Request,
+        next: axum::middleware::Next,
+    ) -> axum::response::Response {
+        use axum::response::IntoResponse;
+        let host = headers
+            .get(axum::http::header::HOST)
+            .and_then(|v| v.to_str().ok());
+        let origin = headers
+            .get(axum::http::header::ORIGIN)
+            .and_then(|v| v.to_str().ok());
+        match simple_post_mcp::daemon_http::check_loopback_bridge_access(host, origin) {
+            Ok(()) => next.run(request).await,
+            Err(message) => (
+                axum::http::StatusCode::FORBIDDEN,
+                Json(serde_json::json!({
+                    "error": { "code": "forbidden", "message": message }
+                })),
+            )
+                .into_response(),
+        }
+    }
+
     let app = Router::new()
         .route("/mcp", post(post_mcp))
         .route("/healthz", get(healthz))
-        .with_state(state);
+        .with_state(state)
+        .layer(axum::middleware::from_fn(bridge_guard));
 
     let addr = http_listen_addr(port);
     eprintln!("[simple-post-mcp] http transport listening on {addr}/mcp");

@@ -268,3 +268,39 @@ async fn env_set_baseurl_rejects_a_module_from_another_project() {
         "被拒绝的写入不得留下那一格"
     );
 }
+
+/// 单个键的 upsert 必须在事务里完成，否则并发写入会各自基于旧 map 覆盖别人的键。
+#[tokio::test]
+async fn env_set_var_keeps_concurrent_writes() {
+    let st = state();
+    seed(&st);
+    let mut calls = Vec::new();
+    for i in 0..8 {
+        let st = st.clone();
+        calls.push(tokio::spawn(async move {
+            tool_env_set_var(
+                &st,
+                json!({ "env_id": "env_patch", "key": format!("k{i}"), "value": format!("v{i}") }),
+            )
+            .await
+        }));
+    }
+    for call in calls {
+        call.await.expect("join").expect("set_var must succeed");
+    }
+
+    let stored =
+        simple_post_core::db::with_conn(&st.pool, |c| environments::get(c, "env_patch")).unwrap();
+    assert_eq!(
+        stored.variables.get("token").map(String::as_str),
+        Some("abc")
+    );
+    for i in 0..8 {
+        assert_eq!(
+            stored.variables.get(&format!("k{i}")).map(String::as_str),
+            Some(format!("v{i}").as_str()),
+            "并发 set_var 不能丢键：{:?}",
+            stored.variables
+        );
+    }
+}

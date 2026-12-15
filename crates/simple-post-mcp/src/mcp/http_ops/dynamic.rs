@@ -59,6 +59,9 @@ pub(super) async fn resolve_dynamic_values(
         .body
         .clone()
         .unwrap_or_else(|| detail.body.clone());
+    let graphql = (detail.protocol == simple_post_core::domain::RequestProtocol::GraphQl)
+        .then_some(detail.graphql.as_ref())
+        .flatten();
     let parts = simple_post_core::dynamic::TemplateParts {
         base_url: &base_url,
 
@@ -67,6 +70,7 @@ pub(super) async fn resolve_dynamic_values(
         path_params: &eff_path_params,
         headers: &eff_headers,
         body: &eff_body,
+        graphql,
         auth: &detail.auth,
     };
     let names = simple_post_core::dynamic::list_names(&parts);
@@ -76,15 +80,20 @@ pub(super) async fn resolve_dynamic_values(
     // 逐个名字找到它指向的定义，再按那个定义的数据源项目过门：定义挂在消费方项目里，
     // 但数据源可能指向别的项目，那道门要一个个查。
     for name in &names {
-        let definition = simple_post_core::db::with_conn(&state.pool, |c| {
-            simple_post_core::db::dynamic_variables::get_by_name_in_project(c, &project.id, name)
-        })?;
+        let project_id = project.id.clone();
+        let name = name.clone();
+        let definition = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+            simple_post_core::db::dynamic_variables::get_by_name_in_project(c, &project_id, &name)
+        })
+        .await?;
         let Some(definition) = definition else {
             continue;
         };
-        let source_project = simple_post_core::db::with_conn(&state.pool, |c| {
-            simple_post_core::db::dynamic_variables::source_project_id_of(c, &definition.id)
-        })?;
+        let definition_id = definition.id.clone();
+        let source_project = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+            simple_post_core::db::dynamic_variables::source_project_id_of(c, &definition_id)
+        })
+        .await?;
         let Some(source_project) = source_project else {
             // 内联数据源：地址与凭据都是调用方自己给的，没有别的项目的凭据可读。
             continue;

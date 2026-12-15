@@ -273,9 +273,11 @@ pub(crate) fn table() -> Vec<ToolEntry> {
 
 /// 一条定义的**归属项目**。未归属的定义（迁移遗留，等用户认领）为 `None`。
 async fn owner_of(state: &AppState, definition_id: &str) -> Result<Option<String>, AppError> {
-    simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::dynamic_variables::project_id_of(c, definition_id)
+    let definition_id = definition_id.to_string();
+    crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::dynamic_variables::project_id_of(c, &definition_id)
     })
+    .await
 }
 
 /// 一条定义的**数据源接口所属的项目**。数据源是内联请求时为 `None`。
@@ -283,24 +285,51 @@ async fn source_scope_of(
     state: &AppState,
     definition_id: &str,
 ) -> Result<Option<String>, AppError> {
-    simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::dynamic_variables::source_project_id_of(c, definition_id)
+    let definition_id = definition_id.to_string();
+    crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::dynamic_variables::source_project_id_of(c, &definition_id)
     })
+    .await
 }
 
-/// 一个接口所属的项目。查不到这个接口就是没有项目可落。
+/// 一个接口所属的项目。接口不存在返回 `None`（由随后的归门 fail-closed）。
 ///
-/// 这里丢弃的是「接口不存在」这一个错误，不是权限判定：接口不存在时随后的写入会撞上
-/// 外键约束并报出来，而权限判定发生在 `require_scope` 里，用 `?` 传播。
-fn project_of_endpoint(state: &AppState, endpoint_id: &str) -> Option<String> {
-    let found = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::nodes::root_id_of(c, endpoint_id)
-    });
-    found.ok()
+/// 只有 `NotFound` 读成「没有这个接口」；数据库或连接池错误必须原样传播，不能被
+/// `found.ok()` 吞成「没有项目」而绕过下面那道门。
+async fn project_of_endpoint(
+    state: &AppState,
+    endpoint_id: &str,
+) -> Result<Option<String>, AppError> {
+    let endpoint_id = endpoint_id.to_string();
+    let found = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::nodes::root_id_of(c, &endpoint_id)
+    })
+    .await;
+    match found {
+        Ok(project_id) => Ok(Some(project_id)),
+        Err(AppError::NotFound(_)) => Ok(None),
+        Err(other) => Err(other),
+    }
 }
 
-/// 按项目过逐项目权限门。没有项目可落时只由全局能力档位裁决。
+/// 按项目过逐项目权限门。归属没有解析出来时**拒绝**，不是放行——否则一条未归属的
+/// 定义或一次失败的归属查询会让按项目的门形同虚设。
 async fn require_scope(
+    state: &AppState,
+    project_id: Option<String>,
+    tool_name: &str,
+) -> Result<(), AppError> {
+    let Some(project_id) = project_id else {
+        return Err(AppError::PermissionDenied(format!(
+            "{tool_name}: ownership has no project to check permission against"
+        )));
+    };
+    crate::mcp::check_permission(&state.pool, &project_id, tool_name).await
+}
+
+/// 数据源项目门：内联请求（或端点已被删）没有数据源项目可落，这是合法状态，
+/// 只由全局能力档位与归属项目门裁决；一旦解析出了项目就必须过门。
+async fn require_source_scope(
     state: &AppState,
     project_id: Option<String>,
     tool_name: &str,
@@ -319,11 +348,11 @@ async fn tool_dynamic_var_list(state: &AppState, args: Value) -> Result<CallTool
     if let Some(project_id) = a.project_id.as_deref() {
         require_scope(state, Some(project_id.to_string()), "dynamic_var_list").await?;
     }
-    let views = crate::dynamic::ops::list(
-        &state.pool,
-        a.project_id.as_deref(),
-        a.environment_id.as_deref(),
-    )?;
+    let pool = state.pool.clone();
+    let views = crate::mcp::http_ops::blocking(move || {
+        crate::dynamic::ops::list(&pool, a.project_id.as_deref(), a.environment_id.as_deref())
+    })
+    .await?;
     Ok(CallToolResult::json(views))
 }
 
@@ -336,8 +365,11 @@ async fn tool_dynamic_var_get(state: &AppState, args: Value) -> Result<CallToolR
         "dynamic_var_get",
     )
     .await?;
-    let view =
-        crate::dynamic::ops::get(&state.pool, &a.definition_id, a.environment_id.as_deref())?;
+    let pool = state.pool.clone();
+    let view = crate::mcp::http_ops::blocking(move || {
+        crate::dynamic::ops::get(&pool, &a.definition_id, a.environment_id.as_deref())
+    })
+    .await?;
     Ok(CallToolResult::json(view))
 }
 
@@ -350,11 +382,13 @@ async fn tool_dynamic_var_create(
     // 归属项目：定义写进那个项目，故那个项目的权限决定这次写入。
     require_scope(state, Some(a.project_id.clone()), "dynamic_var_create").await?;
     // 数据源接口所属的项目：取数会用到那个项目的 base URL 与鉴权。
-    let source_scope = a
-        .source_endpoint_id
-        .as_deref()
-        .and_then(|endpoint_id| project_of_endpoint(state, endpoint_id));
-    require_scope(state, source_scope, "dynamic_var_create").await?;
+    let source_scope = match a.source_endpoint_id.as_deref() {
+        Some(endpoint_id) => project_of_endpoint(state, endpoint_id).await?,
+        None => None,
+    };
+    if a.source_endpoint_id.is_some() {
+        require_scope(state, source_scope, "dynamic_var_create").await?;
+    }
     let opts = crate::dynamic::CreateOpts {
         id: a.id,
         project_id: Some(a.project_id),
@@ -371,7 +405,9 @@ async fn tool_dynamic_var_create(
         enabled: a.enabled,
         sort_order: a.sort_order,
     };
-    let definition = crate::dynamic::ops::create(&state.pool, opts)?;
+    let pool = state.pool.clone();
+    let definition =
+        crate::mcp::http_ops::blocking(move || crate::dynamic::ops::create(&pool, opts)).await?;
     Ok(CallToolResult::json(definition))
 }
 
@@ -396,10 +432,14 @@ async fn tool_dynamic_var_update(
     // 故那个项目的权限也得查。只查改之前的那个项目，等于给「搬走数据源」留了一条
     // 不经门的路。
     if let Some(new_endpoint_id) = a.patch.source_endpoint_id.as_ref().and_then(|v| v.as_ref()) {
-        let new_scope = project_of_endpoint(state, new_endpoint_id);
+        let new_scope = project_of_endpoint(state, new_endpoint_id).await?;
         require_scope(state, new_scope, "dynamic_var_update").await?;
     }
-    let definition = crate::dynamic::ops::update(&state.pool, &a.definition_id, a.patch)?;
+    let pool = state.pool.clone();
+    let definition = crate::mcp::http_ops::blocking(move || {
+        crate::dynamic::ops::update(&pool, &a.definition_id, a.patch)
+    })
+    .await?;
     Ok(CallToolResult::json(definition))
 }
 
@@ -415,7 +455,10 @@ async fn tool_dynamic_var_delete(
         "dynamic_var_delete",
     )
     .await?;
-    crate::dynamic::ops::delete(&state.pool, &a.definition_id)?;
+    let pool = state.pool.clone();
+    let definition_id = a.definition_id.clone();
+    crate::mcp::http_ops::blocking(move || crate::dynamic::ops::delete(&pool, &definition_id))
+        .await?;
     Ok(CallToolResult::json(json!({ "deleted": a.definition_id })))
 }
 
@@ -429,14 +472,27 @@ async fn tool_dynamic_var_resolve(
     // （取数会花谁的钱）。一批名字可能分属不同项目。
     for name in &a.names {
         let definitions = match a.project_id.as_deref() {
-            Some(project_id) => simple_post_core::db::with_conn(&state.pool, |c| {
-                simple_post_core::db::dynamic_variables::get_by_name_in_project(c, project_id, name)
-            })?
-            .into_iter()
-            .collect::<Vec<_>>(),
-            None => simple_post_core::db::with_conn(&state.pool, |c| {
-                simple_post_core::db::dynamic_variables::get_by_name_across(c, name)
-            })?,
+            Some(project_id) => {
+                let project_id = project_id.to_string();
+                let name = name.clone();
+                crate::mcp::http_ops::db_async(&state.pool, move |c| {
+                    simple_post_core::db::dynamic_variables::get_by_name_in_project(
+                        c,
+                        &project_id,
+                        &name,
+                    )
+                })
+                .await?
+                .into_iter()
+                .collect::<Vec<_>>()
+            }
+            None => {
+                let name = name.clone();
+                crate::mcp::http_ops::db_async(&state.pool, move |c| {
+                    simple_post_core::db::dynamic_variables::get_by_name_across(c, &name)
+                })
+                .await?
+            }
         };
         for definition in definitions {
             require_scope(
@@ -445,7 +501,7 @@ async fn tool_dynamic_var_resolve(
                 "dynamic_var_resolve",
             )
             .await?;
-            require_scope(
+            require_source_scope(
                 state,
                 source_scope_of(state, &definition.id).await?,
                 "dynamic_var_resolve",
@@ -476,16 +532,19 @@ async fn tool_dynamic_var_set_override(
         "dynamic_var_set_override",
     )
     .await?;
-    crate::dynamic::ops::set_override(
-        &state.pool,
-        &a.definition_id,
-        a.value,
-        a.expires_at,
-        a.forever.unwrap_or(false),
-        a.environment_id.as_deref(),
-    )?;
-    let view =
-        crate::dynamic::ops::get(&state.pool, &a.definition_id, a.environment_id.as_deref())?;
+    let pool = state.pool.clone();
+    let view = crate::mcp::http_ops::blocking(move || {
+        crate::dynamic::ops::set_override(
+            &pool,
+            &a.definition_id,
+            a.value,
+            a.expires_at,
+            a.forever.unwrap_or(false),
+            a.environment_id.as_deref(),
+        )?;
+        crate::dynamic::ops::get(&pool, &a.definition_id, a.environment_id.as_deref())
+    })
+    .await?;
     Ok(CallToolResult::json(view))
 }
 

@@ -211,9 +211,11 @@ async fn tool_env_list(state: &AppState, args: Value) -> Result<CallToolResult, 
     let a: ProjectIdArgs = serde_json::from_value(args)
         .map_err(|e| AppError::Validation(format!("env_list args: {e}")))?;
     crate::mcp::check_permission(&state.pool, &a.project_id, "env_list").await?;
-    let envs = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::environments::list_by_project(c, &a.project_id)
-    })?;
+    let project_id = a.project_id.clone();
+    let envs = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::environments::list_by_project(c, &project_id)
+    })
+    .await?;
     Ok(CallToolResult::json(envs))
 }
 
@@ -221,9 +223,11 @@ async fn tool_env_get_default(state: &AppState, args: Value) -> Result<CallToolR
     let a: ProjectIdArgs = serde_json::from_value(args)
         .map_err(|e| AppError::Validation(format!("env_get_default args: {e}")))?;
     crate::mcp::check_permission(&state.pool, &a.project_id, "env_get_default").await?;
-    let env = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::environments::get_default(c, &a.project_id)
-    })?;
+    let project_id = a.project_id.clone();
+    let env = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::environments::get_default(c, &project_id)
+    })
+    .await?;
     Ok(CallToolResult::json(env))
 }
 
@@ -237,12 +241,17 @@ async fn tool_env_create(state: &AppState, args: Value) -> Result<CallToolResult
     crate::mcp::check_permission(&state.pool, &a.project_id, "env_create").await?;
 
     // 「按名找或建」与 id 的生成都在 `core::spec`，REST 路由与桌面 command 共用。
-    let resolved = simple_post_core::db::with_tx(&state.pool, |c| {
-        simple_post_core::spec::resolve_environment(c, &a.project_id, &a.name, if_exists)
-    })?;
-    let stored = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::environments::get(c, &resolved.id)
-    })?;
+    let project_id = a.project_id.clone();
+    let name = a.name.clone();
+    let resolved = crate::mcp::http_ops::db_async_tx(&state.pool, move |c| {
+        simple_post_core::spec::resolve_environment(c, &project_id, &name, if_exists)
+    })
+    .await?;
+    let resolved_id = resolved.id.clone();
+    let stored = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::environments::get(c, &resolved_id)
+    })
+    .await?;
     let mut out = serde_json::to_value(&stored)
         .map_err(|e| AppError::Validation(format!("environment response: {e}")))?;
     out["created"] = json!(resolved.created);
@@ -254,17 +263,21 @@ async fn tool_env_update(state: &AppState, args: Value) -> Result<CallToolResult
         .map_err(|e| AppError::Validation(format!("env_update: {e}")))?;
     // 先查出所属项目，按项目那扇门才对得上键。写死字面量 "global" 会撞上默认的
     // `ReadCall` 档位，把每一次写都静默拒掉。
-    let project_id = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::environments::lookup_project_id(c, &a.env_id)
-    })?;
+    let env_id = a.env_id.clone();
+    let project_id = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::environments::lookup_project_id(c, &env_id)
+    })
+    .await?;
     crate::mcp::check_permission(&state.pool, &project_id, "env_update").await?;
 
     // 缺键 = 不动，值 = 整份替换；这层语义住在 `EnvironmentPatch` 上，handler 只负责
     // 把对象原样交下去。身份字段由写路径自己盖，带上来也不写。
     let patch = a.patch.unwrap_or_default();
-    let env = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::environments::update(c, &a.env_id, patch)
-    })?;
+    let env_id = a.env_id.clone();
+    let env = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::environments::update(c, &env_id, patch)
+    })
+    .await?;
     Ok(CallToolResult::json(env))
 }
 
@@ -275,13 +288,17 @@ mod tests;
 async fn tool_env_delete(state: &AppState, args: Value) -> Result<CallToolResult, AppError> {
     let env_id = arg_str(&args, "env_id")?.to_string();
     // 理由同 tool_env_update —— 过门前先查所属项目。
-    let project_id = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::environments::lookup_project_id(c, &env_id)
-    })?;
+    let lookup_env_id = env_id.clone();
+    let project_id = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::environments::lookup_project_id(c, &lookup_env_id)
+    })
+    .await?;
     crate::mcp::check_permission(&state.pool, &project_id, "env_delete").await?;
-    simple_post_core::db::with_tx(&state.pool, |c| {
-        simple_post_core::db::environments::delete(c, &env_id)
-    })?;
+    let delete_env_id = env_id.clone();
+    crate::mcp::http_ops::db_async_tx(&state.pool, move |c| {
+        simple_post_core::db::environments::delete(c, &delete_env_id)
+    })
+    .await?;
     Ok(CallToolResult::json(json!({ "deleted": env_id })))
 }
 
@@ -289,23 +306,22 @@ async fn tool_env_set_var(state: &AppState, args: Value) -> Result<CallToolResul
     let a: SetVarArgs = serde_json::from_value(args)
         .map_err(|e| AppError::Validation(format!("env_set_var args: {e}")))?;
     // 过门前先查所属项目，门才对得上键。
-    let project_id = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::environments::lookup_project_id(c, &a.env_id)
-    })?;
+    let env_id = a.env_id.clone();
+    let project_id = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::environments::lookup_project_id(c, &env_id)
+    })
+    .await?;
     crate::mcp::check_permission(&state.pool, &project_id, "env_update").await?;
 
-    // env_set_var 实现为「读 — 并入 variables — 写」。
-    let mut env = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::environments::get(c, &a.env_id)
-    })?;
-    env.variables.insert(a.key.clone(), a.value.clone());
-    let patch = EnvironmentPatch {
-        variables: Some(env.variables.clone()),
-        ..Default::default()
-    };
-    simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::environments::update(c, &a.env_id, patch)
-    })?;
+    // 单个键的 upsert 必须在事务里「读 — 并 key — 写」：事务外的先读后写会让并发
+    // 写入各自基于旧 map 覆盖对方新增的键。`set_var` 自带这条事务契约。
+    let env_id = a.env_id.clone();
+    let key = a.key.clone();
+    let value = a.value.clone();
+    crate::mcp::http_ops::db_async_tx(&state.pool, move |c| {
+        simple_post_core::db::environments::set_var(c, &env_id, &key, Some(&value))
+    })
+    .await?;
 
     Ok(CallToolResult::json(json!({
         "env_id": a.env_id,
@@ -321,9 +337,11 @@ async fn tool_env_set_baseurl(state: &AppState, args: Value) -> Result<CallToolR
         return Err(AppError::Validation("url must not be empty".into()));
     }
     // 过门前先查所属项目，门才对得上键。
-    let project_id = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::environments::lookup_project_id(c, &a.env_id)
-    })?;
+    let env_id = a.env_id.clone();
+    let project_id = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::environments::lookup_project_id(c, &env_id)
+    })
+    .await?;
     crate::mcp::check_permission(&state.pool, &project_id, "env_update").await?;
 
     // 那一格（环境 × 模块）由 `set_module_base_url` 写：整张 map 是一个 JSON 列，
@@ -332,22 +350,27 @@ async fn tool_env_set_baseurl(state: &AppState, args: Value) -> Result<CallToolR
     //
     // 写之前核对模块归属：那一格以模块 id 为键，跨项目的模块 id 会让用户在自己的环境
     // 里凭空多出一格不属于它的地址。
-    let env = simple_post_core::db::with_tx(&state.pool, |c| {
-        let owner = simple_post_core::db::nodes::root_id_of(c, &a.module_id)?;
+    let env_id = a.env_id.clone();
+    let module_id = a.module_id.clone();
+    let url = a.url.clone();
+    let rewrites = a.rewrites.clone();
+    let env = crate::mcp::http_ops::db_async_tx(&state.pool, move |c| {
+        let owner = simple_post_core::db::nodes::root_id_of(c, &module_id)?;
         if owner != project_id {
             return Err(AppError::PermissionDenied(format!(
                 "module `{}` belongs to project `{}`, not to the project of environment `{}`",
-                a.module_id, owner, a.env_id
+                module_id, owner, env_id
             )));
         }
         simple_post_core::db::environments::set_module_base_url(
             c,
-            &a.env_id,
-            &a.module_id,
-            Some(&a.url),
-            a.rewrites.as_deref(),
+            &env_id,
+            &module_id,
+            Some(&url),
+            rewrites.as_deref(),
         )
-    })?;
+    })
+    .await?;
 
     Ok(CallToolResult::json(env))
 }

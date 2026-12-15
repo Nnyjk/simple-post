@@ -26,7 +26,7 @@ use simple_post_core::error::AppError;
 use super::args::RunCollectionArgs;
 use super::dynamic::resolve_dynamic_values;
 use super::input::{extract_endpoint_settings, parse_tls_settings, resolve_tls_override};
-use super::send::{execute_resolved, resolve_settings};
+use super::send::{execute_resolved, resolve_settings_async};
 
 /// 一条端点的失败分两个域，报告里的分类也按这两个域分。
 ///
@@ -38,22 +38,21 @@ use super::send::{execute_resolved, resolve_settings};
 /// 故错误要带着域的标记传回调用方，由调用方归类。
 enum RunError {
     Prepare(AppError),
-    Send(AppError),
 }
 
 impl RunError {
-    /// 这个错误对应的报告分类。
+    /// 这个错误对应的报告分类。传输失败不会走 `Err`（它作为结论的
+    /// `http.response == None` 返回），故能走到这里的都发生在请求发出之前。
     fn failure(&self) -> &'static str {
         match self {
             RunError::Prepare(_) => "blocked",
-            RunError::Send(_) => "transport",
         }
     }
 
     /// 错误信息。写进报告的 `error` 字段。
     fn message(&self) -> String {
         match self {
-            RunError::Prepare(e) | RunError::Send(e) => e.to_string(),
+            RunError::Prepare(e) => e.to_string(),
         }
     }
 }
@@ -158,41 +157,54 @@ pub(super) async fn tool_api_run_collection(
 
     // 真实归属项目。按项目的权限门要的就是它：`agent_permissions.project_id` 是指向
     // `projects(id)` 的外键，编出来的 id 永远没有对应的行，于是这道门不起作用。
-    let project_id = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::nodes::root_id_of(c, &root_id)
-    })?;
+    let root = root_id.clone();
+    let project_id = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::nodes::root_id_of(c, &root)
+    })
+    .await?;
     crate::mcp::check_permission(&state.pool, &project_id, "api_run_collection").await?;
 
     // 端点清单：子树里的全部端点，按树的显示顺序。
-    let endpoints = simple_post_core::db::with_conn(&state.pool, |c| {
+    let endpoints = crate::mcp::http_ops::db_async(&state.pool, move |c| {
         simple_post_core::db::nodes::ordered_subtree_endpoints(c, &root_id)
-    })?;
+    })
+    .await?;
 
     // 项目行取不到就整批失败：目标节点还在树上而项目没了，是数据不一致，
     // 静默换成空项目会让请求在没有 base URL 的情况下发出去。
-    let project = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::projects::get(c, &project_id)
-    })?;
+    let project_lookup = project_id.clone();
+    let project = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::projects::get(c, &project_lookup)
+    })
+    .await?;
     let project_ref: &Project = &project;
 
     // 环境快照：整批都用这一份，脚本写回的变量不会渗进后面那几条。
-    let envs: Vec<Environment> = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::environments::list_by_project(c, &project_id)
-    })?
+    let project_lookup = project_id.clone();
+    let envs: Vec<Environment> = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::environments::list_by_project(c, &project_lookup)
+    })
+    .await?
     .iter()
     .map(freeze_environment)
     .collect();
 
     // 这次调用按哪个环境解析：点名的那个，没点名就用项目的默认环境（最早创建的那个）。
     // 整批用**同一个**环境——逐条解析只会得到同一份答案，白白多查一次库。
-    let selected = crate::mcp::resolve_env(&state.pool, a.environment_id.as_deref(), &project_id)?;
+    let selected = crate::mcp::http_ops::resolve_env_async(
+        &state.pool,
+        a.environment_id.as_deref(),
+        &project_id,
+    )
+    .await?;
     let env = selected.and_then(|e| envs.iter().find(|f| f.id == e.id));
 
-    let settings = resolve_settings(
+    let settings = resolve_settings_async(
         &state.pool,
         extract_endpoint_settings(&a.settings_override),
-        a.settings_override.as_ref(),
-    );
+        a.settings_override.clone(),
+    )
+    .await;
 
     // 本次调用的 HTTPS 覆盖先解析一次：它对整批生效，形状不对时整批拒绝，而不是给每个
     // 端点各记一条「压根没发出去」。
@@ -288,10 +300,9 @@ pub(super) async fn tool_api_run_collection(
 
 /// 跑一条端点，给出它的结论。
 ///
-/// `Err` 只在「这一步没法跑完」时返回，且带域的标记：准备阶段的失败是
-/// [`RunError::Prepare`]（压根没发出去），发送阶段的失败是 [`RunError::Send`]（发出去了
-/// 但没拿到响应）。传输失败与状态码不对都算「跑完了，结论是失败」，由 `ItemOutcome`
-/// 表达。
+/// `Err` 只代表「发送前这一步没法跑完」（[`RunError::Prepare`]，压根没发出去）。
+/// 真正发出后的传输失败（没拿到响应）与状态码不对都算「跑完了，结论是失败」，由
+/// `ItemOutcome` 的 `transport` / `http` 表达，不走 `Err`。
 async fn run_one(
     state: &AppState,
     node: &ResourceNode,
@@ -301,11 +312,13 @@ async fn run_one(
     settings_override: Option<&Value>,
 ) -> Result<ItemOutcome, RunError> {
     // 继承来的 Header 与鉴权在解析之前并进 detail；批量与单条发送读的是同一份合并结果。
-    let detail: EndpointDetail = simple_post_core::db::with_conn(&state.pool, |c| {
-        let mut detail = simple_post_core::db::endpoint_details::get(c, &node.id)?;
+    let node_id = node.id.clone();
+    let detail: EndpointDetail = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        let mut detail = simple_post_core::db::endpoint_details::get(c, &node_id)?;
         simple_post_core::inherit::apply(c, &mut detail)?;
         Ok(detail)
     })
+    .await
     .map_err(RunError::Prepare)?;
 
     // 会话式传输没法在集合里「跑一下」：连接要一直开着才收得到东西。这一条记为 blocked，
@@ -318,9 +331,11 @@ async fn run_one(
 
     // 端点属于哪个模块只在树里，detail 行上没有，故要查一次：不查就读不到「环境 × 模块」
     // 那一格地址，请求没有地址。数据库出错则这一条失败，不静默当成「没有模块」。
-    let module_id = simple_post_core::db::with_conn(&state.pool, |c| {
-        simple_post_core::db::nodes::module_id_of(c, &node.id)
+    let node_id = node.id.clone();
+    let module_id = crate::mcp::http_ops::db_async(&state.pool, move |c| {
+        simple_post_core::db::nodes::module_id_of(c, &node_id)
     })
+    .await
     .map_err(RunError::Prepare)?;
 
     let overrides = crate::variable_fill::EndpointOverrides {
@@ -349,7 +364,7 @@ async fn run_one(
         tls_override,
     )
     .await
-    .map_err(RunError::Send)?;
+    .map_err(RunError::Prepare)?;
 
     // 路径参数缺值时压根没发出去 —— 它按 OpenAPI 惯例是必填的，带着 `{id}` 发出去只会
     // 换一个含义不明的 404。

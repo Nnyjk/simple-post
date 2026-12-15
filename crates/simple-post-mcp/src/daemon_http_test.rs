@@ -415,3 +415,103 @@ fn a_wildcard_bind_still_accepts_an_allowlisted_host() {
     };
     assert!(host_permitted(&cfg, Some("studio.local:4173")));
 }
+
+// -------------------------------------------------------------------------
+// JSON-RPC notification 语义
+// -------------------------------------------------------------------------
+
+async fn dispatch_envelope(body: serde_json::Value) -> (axum::http::StatusCode, Vec<u8>) {
+    let response = dispatch_mcp_request(Arc::new(test_state()), body.to_string()).await;
+    let status = response.status();
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .expect("read body");
+    (status, bytes.to_vec())
+}
+
+#[tokio::test]
+async fn a_notification_without_id_returns_no_response_body() {
+    for body in [
+        serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/cancelled" }),
+        serde_json::json!({ "jsonrpc": "2.0", "method": "ping" }),
+        serde_json::json!({ "jsonrpc": "2.0", "method": "no/such" }),
+    ] {
+        let (status, bytes) = dispatch_envelope(body.clone()).await;
+        assert_eq!(status, axum::http::StatusCode::NO_CONTENT, "{body}");
+        assert!(bytes.is_empty(), "notification 不得回响应体：{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_notification_method_with_id_is_answered_as_a_request() {
+    let body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 7,
+        "method": "notifications/initialized"
+    });
+    let (status, bytes) = dispatch_envelope(body).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let response: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON-RPC response");
+    assert_eq!(response["jsonrpc"], "2.0");
+    assert_eq!(response["id"], 7);
+    assert!(
+        response.get("result").is_some(),
+        "带 id 必须回结构化响应：{response}"
+    );
+    assert!(response.get("error").is_none(), "{response}");
+}
+
+#[tokio::test]
+async fn an_explicit_null_id_is_a_request_not_a_notification() {
+    let body = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": null,
+        "method": "ping"
+    });
+    let (status, bytes) = dispatch_envelope(body).await;
+    assert_eq!(status, axum::http::StatusCode::OK);
+    let response: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON-RPC response");
+    assert_eq!(response["id"], serde_json::Value::Null);
+    assert!(response.get("result").is_some(), "{response}");
+}
+
+// -------------------------------------------------------------------------
+// --transport=http 本地桥的 Host / Origin 守卫
+// -------------------------------------------------------------------------
+
+#[test]
+fn local_bridge_accepts_loopback_hosts_and_absent_origin() {
+    for host in ["127.0.0.1:4333", "localhost:4333", "[::1]:4333"] {
+        assert!(
+            check_loopback_bridge_access(Some(host), None).is_ok(),
+            "loopback Host {host} 应当放行"
+        );
+    }
+    for origin in [
+        "http://127.0.0.1:5173",
+        "http://localhost:3000",
+        "https://[::1]:8443",
+    ] {
+        assert!(
+            check_loopback_bridge_access(Some("127.0.0.1:4333"), Some(origin)).is_ok(),
+            "loopback Origin {origin} 应当放行"
+        );
+    }
+}
+
+#[test]
+fn local_bridge_rejects_non_loopback_host_or_origin() {
+    for host in [None, Some("10.0.0.5:4333"), Some("evil.example"), Some("")] {
+        assert!(
+            check_loopback_bridge_access(host, None).is_err(),
+            "非回环 Host {host:?} 必须拒绝"
+        );
+    }
+    for origin in ["https://evil.example", "null", "file://localhost", ""] {
+        assert!(
+            check_loopback_bridge_access(Some("127.0.0.1:4333"), Some(origin)).is_err(),
+            "非回环 Origin {origin:?} 必须拒绝"
+        );
+    }
+}

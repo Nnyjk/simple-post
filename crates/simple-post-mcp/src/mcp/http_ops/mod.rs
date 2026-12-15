@@ -44,9 +44,10 @@ mod table;
 // `input.rs` 与本目录下的单元断言都要用 `RunRequestArgs`，故名字提到本模块。
 use args::RunRequestArgs;
 
+pub(crate) use crate::mcp::permissions::{blocking, db_async, db_async_tx, resolve_env_async};
 pub(crate) use input::flatten_string_map;
 pub(crate) use project::EMPTY_PROJECT;
-pub(crate) use send::{env_snapshot, resolve_settings};
+pub(crate) use send::{env_snapshot, resolve_settings_async};
 
 use simple_post_core::domain::RequestProtocol;
 

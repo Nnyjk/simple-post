@@ -20,9 +20,10 @@ use serde::Deserialize;
 
 use simple_post_core::domain::{
     parse_http_method, AuthConfig, BodyMode, DynamicError, DynamicErrorKind, DynamicVariable,
-    EndpointDetail, KeyValue, RequestBody,
+    EndpointDetail, RequestBody,
 };
 use simple_post_core::dynamic::{RawSource, ResolveContext, SourceContext, SourceFetcher};
+use simple_post_core::spec::input::{coerce_key_values, KeyValueInput};
 
 use crate::variable_fill::EndpointOverrides;
 
@@ -38,9 +39,9 @@ struct InlineSource {
     #[serde(default)]
     url: String,
     #[serde(default)]
-    params: Vec<KeyValue>,
+    params: Vec<KeyValueInput>,
     #[serde(default)]
-    headers: Vec<KeyValue>,
+    headers: Vec<KeyValueInput>,
     #[serde(default)]
     body: RequestBody,
     #[serde(default)]
@@ -81,13 +82,24 @@ async fn fetch_from_endpoint(
     ctx: &ResolveContext,
     source: &SourceContext,
 ) -> Result<RawSource, DynamicError> {
-    let detail: EndpointDetail = simple_post_core::db::with_conn(&ctx.pool, |c| {
-        simple_post_core::db::endpoint_details::get(c, endpoint_id)
+    let endpoint_id_owned = endpoint_id.to_string();
+    let detail: EndpointDetail = crate::mcp::http_ops::db_async(&ctx.pool, move |c| {
+        let mut detail = simple_post_core::db::endpoint_details::get(c, &endpoint_id_owned)?;
+        simple_post_core::inherit::apply(c, &mut detail)?;
+        Ok(detail)
     })
-    .map_err(|_| DynamicError {
-        name: def.name.clone(),
-        kind: DynamicErrorKind::SourceMissing,
-        message: format!("数据源端点 {endpoint_id} 已被删除"),
+    .await
+    .map_err(|e| match e {
+        simple_post_core::error::AppError::NotFound(_) => DynamicError {
+            name: def.name.clone(),
+            kind: DynamicErrorKind::SourceMissing,
+            message: format!("数据源端点 {endpoint_id} 已被删除"),
+        },
+        other => DynamicError {
+            name: def.name.clone(),
+            kind: DynamicErrorKind::SourceError,
+            message: format!("读取数据源端点 {endpoint_id} 失败：{other}"),
+        },
     })?;
 
     // 模块来自取数上下文：模块决定读哪一格 base URL。它由定义自己推导，与谁消费
@@ -104,6 +116,13 @@ async fn fetch_from_endpoint(
                 kind: DynamicErrorKind::SourceError,
                 message: format!("解析数据源端点失败：{e}"),
             })?;
+
+    if !resolved.missing_path_params.is_empty() {
+        return Err(missing_path_params_error(
+            def,
+            &resolved.missing_path_params,
+        ));
+    }
 
     let mut headers = resolved.headers;
     let mut url = resolved.url;
@@ -159,6 +178,8 @@ async fn fetch_from_inline(
         kind: DynamicErrorKind::SourceError,
         message: format!("内联请求不是合法的 JSON：{e}"),
     })?;
+    let params = coerce_key_values(spec.params);
+    let headers = coerce_key_values(spec.headers);
 
     let method = parse_http_method(&spec.method).map_err(|_| DynamicError {
         name: def.name.clone(),
@@ -174,9 +195,9 @@ async fn fetch_from_inline(
         url: spec.url,
         // 空串 = 自定义模式但不加前缀：URL 字段本身就是完整地址。
         base_url_override: Some(String::new()),
-        params: spec.params,
+        params,
         path_params: vec![],
-        headers: spec.headers,
+        headers,
         body: spec.body,
         auth: spec.auth,
         docs: None,
@@ -199,6 +220,13 @@ async fn fetch_from_inline(
                 message: format!("解析内联请求失败：{e}"),
             })?;
 
+    if !resolved.missing_path_params.is_empty() {
+        return Err(missing_path_params_error(
+            def,
+            &resolved.missing_path_params,
+        ));
+    }
+
     let headers = resolved.headers;
     let url = resolved.url;
     let body = resolved.body;
@@ -219,6 +247,19 @@ async fn fetch_from_inline(
         },
     )
     .await
+}
+
+/// 路径参数缺值时拒绝发送：带着字面量 `{id}` 发出去只会换回一个含义不明的 404，
+/// 调用方也会误以为数据源地址本身有问题。
+fn missing_path_params_error(def: &DynamicVariable, missing: &[String]) -> DynamicError {
+    DynamicError {
+        name: def.name.clone(),
+        kind: DynamicErrorKind::SourceError,
+        message: format!(
+            "数据源缺少路径参数值：{}；请提供这些路径参数后再取数",
+            missing.join(", ")
+        ),
+    }
 }
 
 /// 一次取数请求的最终形状。
@@ -260,7 +301,8 @@ async fn send(
         body_mode,
         tls,
     } = outgoing;
-    let settings = crate::mcp::http_ops::resolve_settings(&ctx.pool, (None, None, None), None);
+    let settings =
+        crate::mcp::http_ops::resolve_settings_async(&ctx.pool, (None, None, None), None).await;
     // 脚本仍能读到环境变量，但写不进去：取数是一次「读」，不该顺手改写项目的环境。
     // 快照里没有环境 id，`apply_env_writes` 便无处写入，脚本的写入只活在这一趟里
     // （前置脚本写的值，测试脚本仍读得到）。
@@ -327,5 +369,33 @@ async fn send(
                     .unwrap_or_else(|| "请求没有抵达服务端".into()),
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InlineSource;
+    use simple_post_core::spec::input::coerce_key_values;
+
+    #[test]
+    fn inline_source_accepts_key_value_rows_without_id_or_enabled() {
+        let spec: InlineSource = serde_json::from_str(
+            r#"{
+                "method": "POST",
+                "url": "http://127.0.0.1:9/x",
+                "params": [{"key": "q", "value": "1"}],
+                "headers": [{"key": "X-Trace", "value": "abc", "enabled": false}]
+            }"#,
+        )
+        .expect("缺 id / enabled 的键值对应当被收下");
+        let params = coerce_key_values(spec.params);
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].key, "q");
+        assert!(params[0].enabled, "缺省 enabled 应为 true");
+        assert!(!params[0].id.is_empty(), "缺 id 时应另铸");
+        let headers = coerce_key_values(spec.headers);
+        assert_eq!(headers[0].key, "X-Trace");
+        assert!(!headers[0].enabled, "显式 false 要保留");
+        assert!(!headers[0].id.is_empty());
     }
 }

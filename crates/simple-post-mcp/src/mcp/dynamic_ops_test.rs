@@ -910,3 +910,180 @@ async fn a_row_with_a_stale_environment_does_not_fail_the_list() {
         "{got:?}"
     );
 }
+
+#[tokio::test]
+async fn an_orphan_definition_cannot_be_renamed() {
+    let state = test_state(Permission::Full);
+    let created = dispatch(
+        &state,
+        "dynamic_var_create",
+        json!({
+            "project_id": "p1",
+            "name": "sns",
+            "source_inline_json": INLINE_SOURCE,
+        }),
+    )
+    .await
+    .expect("建定义");
+    let id = serde_json::from_str::<serde_json::Value>(&text_of(created)).unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    db::with_tx(&state.pool, |c| {
+        c.execute(
+            "UPDATE dynamic_variables SET project_id = NULL WHERE id = ?1",
+            [&id],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    let err = dispatch(
+        &state,
+        "dynamic_var_update",
+        json!({ "definition_id": id, "patch": { "name": "renamed" } }),
+    )
+    .await
+    .expect_err("未归属定义必须 fail-closed");
+    assert!(
+        matches!(err, simple_post_core::error::AppError::PermissionDenied(_)),
+        "应当报权限拒绝，实际：{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_missing_source_endpoint_fails_closed() {
+    let state = test_state(Permission::Full);
+    let err = dispatch(
+        &state,
+        "dynamic_var_create",
+        json!({
+            "project_id": "p1",
+            "name": "sns",
+            "source_endpoint_id": "does-not-exist",
+        }),
+    )
+    .await
+    .expect_err("数据源端点查不到时不能放行权限门");
+    assert!(
+        matches!(err, simple_post_core::error::AppError::PermissionDenied(_)),
+        "应当报权限拒绝，实际：{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_source_with_missing_path_params_is_refused_before_sending() {
+    let state = test_state(Permission::Full);
+    dispatch(
+        &state,
+        "dynamic_var_create",
+        json!({
+            "project_id": "p1",
+            "name": "item",
+            "source_inline_json": r#"{"method":"GET","url":"http://127.0.0.1:9/items/{id}"}"#,
+            "extract_path": "$.id",
+        }),
+    )
+    .await
+    .expect("建定义");
+    let resolved = dispatch(&state, "dynamic_var_resolve", json!({ "names": ["item"] }))
+        .await
+        .expect("resolve");
+    let text = text_of(resolved);
+    assert!(text.contains("source_error"), "{text}");
+    assert!(text.contains("缺少路径参数值"), "{text}");
+    assert!(text.contains("id"), "{text}");
+}
+
+#[tokio::test]
+async fn a_source_endpoint_inherits_module_auth_before_fetching() {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use axum::{extract::State as AxumState, http::HeaderMap, routing::get, Json, Router};
+    use simple_post_core::domain::{AuthType, EnvironmentPatch, ModuleBaseUrl, NodeDefaultsPatch};
+
+    type Seen = Arc<Mutex<Option<Option<String>>>>;
+    async fn capture(
+        AxumState(seen): AxumState<Seen>,
+        headers: HeaderMap,
+    ) -> Json<serde_json::Value> {
+        let auth = headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        *seen.lock().unwrap() = Some(auth);
+        Json(json!({ "ok": true }))
+    }
+
+    let seen: Seen = Arc::new(Mutex::new(None));
+    let router = Router::new()
+        .route("/points", get(capture))
+        .with_state(seen.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let base_url = format!("http://{addr}");
+
+    let state = test_state(Permission::Full);
+    db::with_tx(&state.pool, |c| {
+        let auth = AuthConfig {
+            kind: AuthType::Bearer,
+            bearer: Some("secret".into()),
+            ..Default::default()
+        };
+        db::nodes::set_defaults(
+            c,
+            "m1",
+            NodeDefaultsPatch {
+                auth: Some(auth),
+                ..Default::default()
+            },
+        )?;
+        let mut cells = HashMap::new();
+        cells.insert(
+            "m1".to_string(),
+            ModuleBaseUrl {
+                url: base_url.clone(),
+                rewrites: vec![],
+            },
+        );
+        db::environments::update(
+            c,
+            "env1",
+            EnvironmentPatch {
+                module_base_urls: Some(cells),
+                ..Default::default()
+            },
+        )?;
+        Ok(())
+    })
+    .unwrap();
+
+    dispatch(
+        &state,
+        "dynamic_var_create",
+        json!({
+            "project_id": "p1",
+            "name": "sns",
+            "source_endpoint_id": "e1",
+            "extract_path": "$",
+        }),
+    )
+    .await
+    .expect("建定义");
+    let resolved = dispatch(&state, "dynamic_var_resolve", json!({ "names": ["sns"] }))
+        .await
+        .expect("resolve");
+    let text = text_of(resolved);
+    assert!(!text.contains("source_error"), "{text}");
+    assert_eq!(
+        seen.lock().unwrap().clone(),
+        Some(Some("Bearer secret".into())),
+        "继承自模块的 Bearer 鉴权应当已发给数据源端点"
+    );
+}
