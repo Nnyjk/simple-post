@@ -23,12 +23,13 @@ mod tree;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
-use simple_post_core::domain::{uid, Environment, KeyValue};
+use simple_post_core::domain::{uid, AuthConfig, Environment, KeyValue};
 use simple_post_core::error::AppError;
 
 use crate::diagnostics::Diagnostic;
 use crate::ir::{Exchange, IrBaseUrl, IrModule, IrScripts};
 
+use self::auth::parse_auth_or_inherit;
 use self::request::{build_endpoint, rebuild_raw};
 use self::script::{parse_scripts, Place};
 use self::tree::{classify, walk_children, Class};
@@ -62,6 +63,8 @@ pub fn parse(value: &Value) -> Result<ParsedExchange, AppError> {
     let project_description = info.and_then(|i| description_text(i.get("description")));
 
     let mut ctx = Ctx::default();
+    // 集合根上的 auth 是整棵树的默认值；folder / 请求自己声明时逐层覆盖。
+    let root_auth = parse_auth_or_inherit(root, &AuthConfig::default(), "/auth", &mut ctx);
     let top = root
         .get("item")
         .and_then(Value::as_array)
@@ -92,9 +95,15 @@ pub fn parse(value: &Value) -> Result<ParsedExchange, AppError> {
                     let mut endpoints = Vec::new();
                     // 脚本挂在**条目**上，不在 `request` 里。
                     let scripts = parse_scripts(obj, &ptr, Place::Node, &mut ctx);
-                    if let Some(ep) =
-                        build_endpoint(obj, req, item_name(obj), &ptr, scripts, &mut ctx)
-                    {
+                    if let Some(ep) = build_endpoint(
+                        obj,
+                        req,
+                        item_name(obj),
+                        &ptr,
+                        scripts,
+                        &root_auth,
+                        &mut ctx,
+                    ) {
                         endpoints.push(ep);
                     }
                     if endpoints.is_empty() {
@@ -122,7 +131,9 @@ pub fn parse(value: &Value) -> Result<ParsedExchange, AppError> {
                     // 顶层 folder 会落成**模块**（挂进已有模块时降级成集合）。模块不能存
                     // 脚本，故脚本先读出来带着，落库侧再按落点决定写不写。
                     let scripts = parse_scripts(obj, &ptr, Place::Node, &mut ctx);
-                    let c = walk_children(items, &ptr, &mut ctx);
+                    let folder_auth =
+                        parse_auth_or_inherit(obj, &root_auth, &format!("{ptr}/auth"), &mut ctx);
+                    let c = walk_children(items, &ptr, &folder_auth, &mut ctx);
                     // 空容器不进树：预览里挂一个什么都没有的模块，只会让人以为少导了东西
                     // （落库侧同样跳过空容器，见 `ir::subtree_keys`）。
                     if c.endpoints.is_empty() && c.collections.is_empty() {
@@ -174,23 +185,30 @@ pub fn parse(value: &Value) -> Result<ParsedExchange, AppError> {
 
 /// 给每个模块定下它那一格。
 ///
-/// 一个模块一格，故格子里的地址取这个模块子树里第一个端点的地址。模块里的第二个
-/// 地址没有地方放：那些端点各自带着自己的地址（`IrEndpoint::base_url_override`），
-/// 不套用模块这一格。Postman 的 `host` 逐条给，故这里从端点那里回收。
+/// 一个模块一格，故格子里的地址取这个模块子树里第一个**真实**端点的地址。占位符 host
+/// （`{{baseUrl}}`）不是一台确定的机器，只留在端点自己的 `base_url_override` 上，不写进
+/// 模块那一格。其余端点各自带着自己的地址（`IrEndpoint::base_url_override`）。
 fn assign_module_base_urls(modules: &mut [IrModule]) {
     for m in modules.iter_mut() {
         let first = {
             let endpoints = crate::ir::endpoints_of(m);
-            endpoints
-                .iter()
-                .find_map(|e| e.base_url_override.clone())
-                .filter(|url| !url.is_empty())
+            endpoints.iter().find_map(|e| {
+                e.base_url_override
+                    .as_deref()
+                    .filter(|url| !url.is_empty() && !is_placeholder_host(url))
+                    .map(str::to_string)
+            })
         };
         m.base_url = first.map(|url| IrBaseUrl {
             url,
             rewrites: Vec::new(),
         });
     }
+}
+
+/// host 里带着模板（`{{baseUrl}}` / `https://{{host}}`）就不是固定的模块地址。
+fn is_placeholder_host(url: &str) -> bool {
+    url.contains("{{")
 }
 
 /// 文档自带的 `variable[]` → 一个环境。

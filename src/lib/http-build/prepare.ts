@@ -86,7 +86,11 @@ export function prepareRequest(rawInput: PrepareRequestInput): PreparedRequest {
   // 路径前缀改写作用在**端点自己的 URL** 上，且在拼接之前：模块地址自带的路径段不参与
   // 匹配，主机也不动。规则按顺序匹配，命中首条即停止。改写后的路径随后与模块地址拼接。
   const rewritten = applyRewrites(input.urlPath, input.rewrites);
-  const joined = joinBaseUrl(input.baseUrl, rewritten);
+  // 前导占位符自己就是主机时（`{{baseUrl}}/users`），不能再拼到模块 base URL 后面：那会
+  // 把请求连同凭据发到模块那台主机上。它的真实地址要看变量池，故这里先分辨再决定拼接。
+  const joined = leadingPlaceholderIsAbsolute(rewritten, pool)
+    ? rewritten
+    : joinBaseUrl(input.baseUrl, rewritten);
 
   // 路径参数的值在下面那趟 `{{var}}` 替换**之前**解析：路径参数的值要先编码，编码过的
   // `{{var}}` 就再也认不出来了，故值里的变量在这一步就地解析。
@@ -163,6 +167,27 @@ export function prepareRequest(rawInput: PrepareRequestInput): PreparedRequest {
     // 变量池随结果一起走：OAuth2 取 token 时要用的正是这一份（见 `PreparedRequest.vars`）。
     vars: pool,
   };
+}
+
+/**
+ * 路径以一个 `{{var}}` 开头、且该变量解析出来是绝对地址（带 `scheme://` 或以 `//` 开头）时，
+ * 这个占位符就是请求的主机，不能先拼上模块 base URL。变量还没解析出来时不算绝对地址，
+ * 保持原拼接顺序，让随后那趟替换与 `missingVars` 报告照旧工作。
+ *
+ * 变量解析成相对路径（如 `/api`）时仍返回 false：它是路径前缀，照旧拼在模块地址后面。
+ */
+function leadingPlaceholderIsAbsolute(path: string, pool: Record<string, string>): boolean {
+  const marker = /^\{\{([A-Za-z0-9_]+)\}\}/.exec(path);
+  if (!marker) return false;
+  const rest = path.slice(marker[0].length);
+  const authorityTail =
+    rest === '' || /^[/?#]/.test(rest) || (rest.startsWith(':') && !rest.startsWith('://'));
+  if (!authorityTail) return false;
+  const name = marker[1];
+  if (!Object.prototype.hasOwnProperty.call(pool, name)) return false;
+  const value = pool[name];
+  if (value === undefined) return false;
+  return /^[a-z][a-z0-9+.-]*:\/\//i.test(value) || value.startsWith('//');
 }
 
 /**

@@ -135,7 +135,7 @@ fn format_of(value: &serde_json::Value) -> Result<Format, AppError> {
     Err(unknown_format())
 }
 
-/// YAML 文本 → 格式。**只看行首**：YAML 的顶层键在自己的行首，缩进的键属于嵌套对象。
+/// YAML 文本 → 格式。**看文档根的缩进层**：根键都在那一层，缩进的键属于嵌套对象。
 ///
 /// 只服务 YAML：JSON 走真解析后取顶层键，不靠文本匹配。
 fn format_of_yaml_text(text: &str) -> Option<Format> {
@@ -156,16 +156,59 @@ fn unknown_format() -> AppError {
     )
 }
 
-/// 顶层有没有这个键。**只看行首**：缩进的键属于嵌套对象。
+/// 顶层有没有这个键。**保留原始缩进**：YAML 的文档根键在同一个缩进上，
+/// 更深的键属于嵌套对象。根缩进取第一条有内容的行（忽略空行、注释、文档标记），
+/// 这样整份文档统一缩进时也认得出根键，而不会把内层的同名键当成顶层。
 ///
 /// 只服务 YAML —— JSON 走真解析后取顶层键，不靠文本匹配。
 fn has_top_level_key(text: &str, key: &str) -> bool {
-    let quoted = format!("\"{key}\"");
+    let Some(root_indent) = root_indent(text) else {
+        return false;
+    };
     text.lines().any(|line| {
-        let l = line.trim_start();
-        // YAML: `key:` 或 `"key":`
-        l.starts_with(&quoted) || l.starts_with(&format!("{key}:"))
+        let indent = leading_indent(line);
+        if indent != root_indent {
+            return false;
+        }
+        yaml_line_key(&line[indent..]) == Some(key)
     })
+}
+
+/// 有内容的行里最小的缩进，即 YAML 文档根的缩进。
+fn root_indent(text: &str) -> Option<usize> {
+    text.lines()
+        .filter(|line| is_yaml_content_line(line))
+        .map(leading_indent)
+        .min()
+}
+
+fn is_yaml_content_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('#')
+        || trimmed.starts_with('%')
+        || trimmed.starts_with("---")
+        || trimmed.starts_with("...")
+    {
+        return false;
+    }
+    true
+}
+
+fn leading_indent(line: &str) -> usize {
+    line.chars().take_while(|c| *c == ' ' || *c == '\t').count()
+}
+
+/// 一行 YAML 映射的键（去掉行首缩进后的内容）。`key: value` 或带引号的键都认。
+fn yaml_line_key(content: &str) -> Option<&str> {
+    let (head, _) = content.split_once(':')?;
+    let head = head.trim_end();
+    let unquoted = head
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| head.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')))
+        .unwrap_or(head);
+    Some(unquoted)
 }
 
 // 解析器目前只有两个实现，故这不是 trait。等真出现第三种格式（HAR？Insomnia？）再抽。

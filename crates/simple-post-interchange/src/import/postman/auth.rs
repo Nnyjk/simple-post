@@ -7,6 +7,25 @@ use crate::diagnostics::Diagnostic;
 
 use super::{field_text, Ctx};
 
+/// 条目自己声明了 auth 就优先；`inherit`（以及没有 `auth`）回落到父容器。
+///
+/// Postman 的 auth 按树继承（集合 → folder → 请求），故请求 / folder / 集合根共用这一条：
+/// 请求自己的声明（含 `noauth`）压过继承值。
+pub(super) fn parse_auth_or_inherit(
+    obj: &Map<String, Value>,
+    inherited: &AuthConfig,
+    ptr: &str,
+    ctx: &mut Ctx,
+) -> AuthConfig {
+    match obj.get("auth") {
+        None => inherited.clone(),
+        Some(Value::Object(a)) if field_text(a, "type").as_deref() == Some("inherit") => {
+            inherited.clone()
+        }
+        Some(_) => parse_auth(obj, ptr, ctx),
+    }
+}
+
 pub(super) fn parse_auth(req: &Map<String, Value>, ptr: &str, ctx: &mut Ctx) -> AuthConfig {
     let Some(auth) = req.get("auth") else {
         return AuthConfig::default();

@@ -1,13 +1,13 @@
 //! 一条 request 落成一个 endpoint：URL 拆成 path / params / 这条自己的地址，其余字段各归各处。
 
 use serde_json::{Map, Value};
-use simple_post_core::domain::{parse_http_method, KeyValue, ResponseDefinition};
+use simple_post_core::domain::{parse_http_method, AuthConfig, KeyValue, ResponseDefinition};
 
 use crate::diagnostics::Diagnostic;
 use crate::ir::{IrEndpoint, IrScripts};
 use crate::spec::normalize_media;
 
-use super::auth::parse_auth;
+use super::auth::parse_auth_or_inherit;
 use super::body::parse_body;
 use super::template::scan_templates;
 use super::{description_text, field_text, flag, kv_list, Ctx};
@@ -18,6 +18,7 @@ pub(super) fn build_endpoint(
     name: String,
     ptr: &str,
     scripts: IrScripts,
+    inherited_auth: &AuthConfig,
     ctx: &mut Ctx,
 ) -> Option<IrEndpoint> {
     let Some(url_value) = req.get("url") else {
@@ -57,7 +58,7 @@ pub(super) fn build_endpoint(
         params: url.params,
         headers: kv_list(req.get("header"), &format!("{ptr}/request/header"), ctx),
         body: parse_body(req, &format!("{ptr}/request/body"), ctx),
-        auth: parse_auth(req, &format!("{ptr}/request/auth"), ctx),
+        auth: parse_auth_or_inherit(req, inherited_auth, &format!("{ptr}/request/auth"), ctx),
         // 响应示例挂在**条目**上，不在 `request` 里。
         responses: responses_of(item, ptr, ctx),
         tags: Vec::new(),
@@ -257,34 +258,21 @@ impl UrlParts {
             .unwrap_or_else(|| parse_query_string(query));
 
         match authority {
-            // 整体占位（`{{baseUrl}}/users`）拆不出稳定的地址，整串留在 path 里。
-            Some(host) if host.contains("{{") => {
-                ctx.diagnostics.push(
-                    Diagnostic::warn(
-                        ptr,
-                        "host 是一个整体变量，拆不出稳定的地址；整串 URL 保留在 path 里",
-                    )
-                    .dropping(raw.clone()),
-                );
-                Self {
-                    path: raw,
-                    params,
-                    host: None,
-                }
-            }
+            // 占位符 host（`{{baseUrl}}/users`、`https://{{host}}/users`）照样拆成端点自己的
+            // 地址：整串留在 path 里会在发送前被拼到模块地址后面，把请求送去另一台主机。
             Some(host) if !host.is_empty() => Self {
                 path: path_part.to_string(),
                 params,
                 host: Some(match protocol.filter(|p| !p.is_empty()) {
                     Some(p) => format!("{p}://{host}"),
-                    None => format!("//{host}"),
+                    None => host.to_string(),
                 }),
             },
             _ => {
                 ctx.diagnostics.push(
                     Diagnostic::warn(
                         ptr,
-                        "URL 里没有 host（相对地址或整体变量），无法生成地址；整串保留在 path 里",
+                        "URL 里没有 host（相对地址），无法生成地址；整串保留在 path 里",
                     )
                     .dropping(raw.clone()),
                 );
@@ -302,11 +290,18 @@ impl UrlParts {
 ///
 /// 缺 protocol 时按原样拼（没有 `://`），后续自然落进「相对地址」分支并出诊断。
 pub(super) fn rebuild_raw(o: &Map<String, Value>) -> Option<String> {
-    let host = match o.get("host") {
+    let mut host = match o.get("host") {
         Some(Value::Array(a)) => join_host(a),
         Some(Value::String(s)) => s.clone(),
         _ => String::new(),
     };
+    // `port` 是 Postman URL 对象里独立的一格；不带上它，非默认端口会在没有 raw 时丢掉。
+    if let Some(port) = field_text(o, "port").filter(|p| !p.is_empty()) {
+        if !host.is_empty() && !host.ends_with(&format!(":{port}")) {
+            host.push(':');
+            host.push_str(&port);
+        }
+    }
     let path = match o.get("path") {
         Some(Value::Array(a)) => a
             .iter()
@@ -332,20 +327,47 @@ pub(super) fn rebuild_raw(o: &Map<String, Value>) -> Option<String> {
     Some(raw)
 }
 
-/// host 数组拼回主机名。末位是纯数字时它其实是端口（`["localhost", "8080"]`），
-/// 按域名用 `.` 连会得到一个不存在的主机。
+/// host 数组拼回主机名。`["localhost", "8080"]` 的末位是端口；但 `["127", "0", "0", "1"]`
+/// 四段全数字是 IPv4，按端口拼会得到不存在的主机 `127.0.0:1`。
 fn join_host(arr: &[Value]) -> String {
     let parts: Vec<&str> = arr.iter().filter_map(Value::as_str).collect();
-    match parts.split_last() {
-        Some((last, head)) if !head.is_empty() && last.chars().all(|c| c.is_ascii_digit()) => {
-            format!("{}:{}", head.join("."), last)
+    if let Some((last, head)) = parts.split_last() {
+        if !head.is_empty() && !last.is_empty() && last.chars().all(|c| c.is_ascii_digit()) {
+            let all_numeric = parts
+                .iter()
+                .all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+            // 四段数字是 IPv4 地址，不是「三段主机 + 端口」。
+            if all_numeric && head.len() == 3 {
+                return parts.join(".");
+            }
+            return format!("{}:{}", head.join("."), last);
         }
-        _ => parts.join("."),
     }
+    parts.join(".")
 }
 
-/// `(protocol, authority, 余下部分)`。没有 `://` 时 authority 为 `None`。
+/// `(protocol, authority, 余下部分)`。
+///
+/// 没有 `://` 时，前导占位符（`{{baseUrl}}/users`、`{{host}}:8443/users`）仍是一个 authority：
+/// 把整串当相对路径会在发送前被拼到模块地址后。没有 scheme 也不是占位符 host 时 authority
+/// 为 `None`。
 fn split_authority(raw: &str) -> (Option<&str>, Option<&str>, &str) {
+    if raw.starts_with("{{") {
+        if let Some(close) = raw.find("}}") {
+            let after = &raw[close + 2..];
+            let is_authority = after.is_empty()
+                || after.starts_with(['/', '?', '#'])
+                || (after.starts_with(':') && !after.starts_with("://"));
+            if is_authority {
+                // 从占位符之后找 authority 的终点；占位符名字里的字符不参与切分。
+                let end = raw[close + 2..]
+                    .find(['/', '?', '#'])
+                    .map(|i| close + 2 + i)
+                    .unwrap_or(raw.len());
+                return (None, Some(&raw[..end]), &raw[end..]);
+            }
+        }
+    }
     let Some(i) = raw.find("://") else {
         return (None, None, raw);
     };

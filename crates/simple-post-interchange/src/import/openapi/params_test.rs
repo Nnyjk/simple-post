@@ -39,6 +39,59 @@ fn one_media_type_wins_and_the_others_are_named() {
 }
 
 #[test]
+fn a_json_request_body_example_keeps_json_strings_and_structure() {
+    let ex = ir_of(
+        r#"{
+          "openapi": "3.0.3",
+          "info": { "title": "demo" },
+          "paths": {
+            "/users": {
+              "post": {
+                "requestBody": {
+                  "content": {
+                    "application/json": { "example": "123" }
+                  }
+                },
+                "responses": { "200": {} }
+              }
+            },
+            "/batch": {
+              "post": {
+                "requestBody": {
+                  "content": {
+                    "application/json": { "example": { "ids": ["1", "2"], "note": "x" } }
+                  }
+                },
+                "responses": { "200": {} }
+              }
+            }
+          }
+        }"#,
+    );
+    let by_path = |path: &str| -> &crate::ir::IrEndpoint {
+        ex.modules
+            .iter()
+            .flat_map(|m| m.endpoints.iter())
+            .find(|e| e.path == path)
+            .unwrap_or_else(|| panic!("没有 {path}"))
+    };
+    assert_eq!(
+        by_path("/users").body.content,
+        "\"123\"",
+        "JSON 字符串示例要保留引号，不能压成标量后被当成数字"
+    );
+    let parsed: serde_json::Value =
+        serde_json::from_str(&by_path("/users").body.content).expect("示例是合法 JSON");
+    assert_eq!(parsed, serde_json::json!("123"));
+
+    assert_eq!(
+        by_path("/batch").body.content,
+        r#"{"ids":["1","2"],"note":"x"}"#,
+        "对象示例的结构与内部字符串都要保留"
+    );
+}
+
+#[test]
 fn a_cookie_parameter_is_reported_because_the_location_has_no_variant() {
     let ex = ir_of(
         r#"{

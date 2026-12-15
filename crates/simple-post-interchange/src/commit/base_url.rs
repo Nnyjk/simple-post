@@ -71,9 +71,9 @@ pub fn plan_base_url(
     })
 }
 
-/// 记下一个地址。空串不算地址，重复的地址只算一个候选。
+/// 记下一个地址。空串与未解析占位符不算地址，重复的地址只算一个候选。
 fn push_candidate(candidates: &mut Vec<String>, url: &str) {
-    if url.is_empty() {
+    if url.is_empty() || url.contains("{{") {
         return;
     }
     if !candidates.iter().any(|c| c == url) {

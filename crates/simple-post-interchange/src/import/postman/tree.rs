@@ -1,10 +1,12 @@
 //! 树遍历：显式工作栈走 folder 树，以及「一个条目是请求还是文件夹」的分类。
 
 use serde_json::{Map, Value};
+use simple_post_core::domain::AuthConfig;
 
 use crate::diagnostics::Diagnostic;
 use crate::ir::{IrCollection, IrEndpoint, IrScripts};
 
+use super::auth::parse_auth_or_inherit;
 use super::request::build_endpoint;
 use super::script::{parse_scripts, Place};
 use super::{description_text, item_name, Ctx};
@@ -34,6 +36,8 @@ struct Frame<'a> {
     description: Option<String>,
     /// 这个容器上的两段脚本（folder 的 `event[]`）。集合能存脚本，故有归宿。
     scripts: IrScripts,
+    /// 孩子没自报 auth 时继承的那一份（集合 → folder 逐层覆盖）。
+    auth: AuthConfig,
     /// 拥有本层的那一层的栈下标，`None` 为根层。
     ///
     /// 必须记下标而不是收尾时取 `last_mut()`：一个 folder 没走完时栈顶是**它自己**，
@@ -46,12 +50,21 @@ struct Frame<'a> {
 }
 
 /// 遍历一层容器的全部子项，返回这一层的 endpoints 与 collections。
-pub(super) fn walk_children<'a>(items: &'a [Value], ptr: &str, ctx: &mut Ctx) -> Container {
+///
+/// `inherited_auth` 是上层容器留下的 auth：本层条目自己没有就沿用它；folder 自己的声明
+/// 再往下传（请求自己的声明优先）。
+pub(super) fn walk_children<'a>(
+    items: &'a [Value],
+    ptr: &str,
+    inherited_auth: &AuthConfig,
+    ctx: &mut Ctx,
+) -> Container {
     let mut stack: Vec<Frame<'a>> = vec![Frame {
         key: ptr.to_string(),
         name: String::new(),
         description: None,
         scripts: IrScripts::default(),
+        auth: inherited_auth.clone(),
         parent: None,
         items,
         idx: 0,
@@ -92,6 +105,7 @@ pub(super) fn walk_children<'a>(items: &'a [Value], ptr: &str, ctx: &mut Ctx) ->
         top.idx += 1;
         let items_ref: &'a [Value] = top.items;
         let parent_key = top.key.clone();
+        let inherited_auth = top.auth.clone();
         let item = &items_ref[idx];
         let item_ptr = format!("{parent_key}/item/{idx}");
 
@@ -106,18 +120,23 @@ pub(super) fn walk_children<'a>(items: &'a [Value], ptr: &str, ctx: &mut Ctx) ->
                 let name = item_name(obj);
                 // 脚本挂在**条目**上，不在 `request` 里。
                 let scripts = parse_scripts(obj, &item_ptr, Place::Node, ctx);
-                if let Some(ep) = build_endpoint(obj, req, name, &item_ptr, scripts, ctx) {
+                if let Some(ep) =
+                    build_endpoint(obj, req, name, &item_ptr, scripts, &inherited_auth, ctx)
+                {
                     stack[owner].endpoints.push(ep);
                 }
             }
             Class::Folder(children) => {
                 // 脚本挂在**条目**上，不在 `request` 里。
                 let scripts = parse_scripts(obj, &item_ptr, Place::Node, ctx);
+                let auth =
+                    parse_auth_or_inherit(obj, &inherited_auth, &format!("{item_ptr}/auth"), ctx);
                 stack.push(Frame {
                     key: item_ptr,
                     name: item_name(obj),
                     description: description_text(obj.get("description")),
                     scripts,
+                    auth,
                     parent: Some(owner),
                     items: children,
                     idx: 0,

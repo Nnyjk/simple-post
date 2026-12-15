@@ -18,6 +18,9 @@ pub(super) fn scan_templates(ep: &IrEndpoint, ptr: &str, ctx: &mut Ctx) {
     let auth_ptr = format!("{ptr}/request/auth");
 
     scan_template(&ep.path, &url_ptr, ctx);
+    if let Some(base) = &ep.base_url_override {
+        scan_template(base, &url_ptr, ctx);
+    }
     for p in &ep.params {
         scan_template(&p.value, &url_ptr, ctx);
     }

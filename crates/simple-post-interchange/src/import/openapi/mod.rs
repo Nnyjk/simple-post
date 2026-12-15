@@ -6,8 +6,9 @@
 //! 三条纪律贯穿全文件：
 //!
 //! - **表达不了的构造必须出声。** 每一处降级映射都写一条 [`Diagnostic`]。
-//! - **`url` 只存 path。** host 归 [`IrModule::servers`]，`servers[0].url` 的 basePath
-//!   前缀留在 path 上——多个模块各带各的前缀才说得通。
+//! - **`url` 只存 path。** host 归 [`IrModule::servers`]（文档级）或端点的
+//!   `base_url_override`（path / operation 级），basePath 前缀留在 path 上——多个模块
+//!   与接口各自带各的前缀才说得通。
 //! - **外来文档不受本仓库约束。** `$ref` 展开走 JSON Pointer，显式工作栈 + 访问栈 +
 //!   深度上限，故一份畸形文档只会拿到一堆诊断，不会把预览进程带走。
 //!
@@ -37,7 +38,7 @@ use crate::spec::{escape_pointer_token, normalize_media, PATH_METHODS};
 
 use self::auth::auth_of;
 use self::params::{parameters, request_body};
-use self::servers::doc_servers;
+use self::servers::{doc_servers, endpoint_servers};
 use super::ParsedExchange;
 
 /// `requestBody.content` 的偏好序：先到先得。`RequestBody` 只有一个 `content`，
@@ -150,7 +151,14 @@ pub fn parse(value: &Value) -> Result<ParsedExchange, AppError> {
                 &mut ctx,
             );
             modules[at].endpoints.push(endpoint_of(
-                &view, raw_path, verb, operation, item, &mut ctx,
+                &view,
+                raw_path,
+                verb,
+                operation,
+                item,
+                &pointer,
+                &op_pointer,
+                &mut ctx,
             ));
         }
     }
@@ -224,16 +232,21 @@ fn group_of(
 }
 
 /// 一个 operation → 一个 endpoint。
+#[allow(clippy::too_many_arguments)]
 fn endpoint_of(
     view: &DocView,
     raw_path: &str,
     verb: &str,
     operation: &Map<String, Value>,
     item: &Map<String, Value>,
+    item_pointer: &str,
+    operation_pointer: &str,
     ctx: &mut Ctx,
 ) -> IrEndpoint {
     let key = format!("/paths/{}/{}", escape_pointer_token(raw_path), verb);
-    let path = format!("{}{raw_path}", view.servers.base_path);
+    let (base_url_override, base_path) =
+        endpoint_servers(ctx, view, item, operation, item_pointer, operation_pointer);
+    let path = format!("{base_path}{raw_path}");
     let tags = string_list(operation.get("tags"));
 
     // 固定动词键集里没有一个解析不了，故这里不需要回退。
@@ -253,8 +266,8 @@ fn endpoint_of(
         description: text(operation, "description"),
         method,
         path,
-        // 文档级的地址归模块那一格，故端点不带自己的地址。
-        base_url_override: None,
+        // 文档级地址归模块那一格；path/operation 级的 servers 才落这里。
+        base_url_override,
         params,
         path_params,
         headers,
@@ -486,7 +499,7 @@ pub(super) fn scalar_text(v: &Value) -> String {
 /// 导出侧把这段文本 `serde_json::from_str` 回成值写进 `example`，故存的必须是带类型的 JSON
 /// 文本：存成裸的 `123` / `true` / `null` 会在下一次导出时变成数字、布尔与 null，把一份
 /// 字符串示例静默改型。对象与数组两种写法相同，故这里不需要分支。
-fn example_text(v: &Value) -> String {
+pub(super) fn example_text(v: &Value) -> String {
     serde_json::to_string(v).unwrap_or_default()
 }
 
