@@ -10,7 +10,7 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { clearIpcMock, installBrowserShim, installIpcMock } from './_browser-shim';
+import { clearIpcMock, deferred, installBrowserShim, installIpcMock } from './_browser-shim';
 import {
   createUiPrefs,
   loadRequestSettings,
@@ -125,6 +125,39 @@ describe('ui-prefs: 请求旋钮存在后端', () => {
         },
       },
     });
+  });
+
+  it('连续改请求旋钮时按调用顺序串行落库，不会让旧的全量值后到覆盖新值', async () => {
+    const harness = makePrefsHarness();
+    const calls: CapturedCall[] = [];
+    const firstGate = deferred<void>();
+    const firstStarted = deferred<void>();
+    const secondStarted = deferred<void>();
+    installIpcMock((cmd, args) => {
+      calls.push({ cmd, args: args ?? {} });
+      if (calls.length === 1) {
+        firstStarted.resolve(undefined);
+        return firstGate.promise;
+      }
+      if (calls.length === 2) secondStarted.resolve(undefined);
+      return null;
+    });
+
+    harness.slice.updateRequestSettings({ timeoutMs: 1000 });
+    harness.slice.updateRequestSettings({ timeoutMs: 2000 });
+    await firstStarted.promise;
+
+    assert.equal(calls.length, 1, '第一次还没落定，第二次必须排队');
+    const firstPatch = calls[0]?.args.patch as RequestSettings;
+    assert.equal(firstPatch.timeoutMs, 1000);
+    firstGate.resolve(undefined);
+    await secondStarted.promise;
+
+    assert.equal(calls.length, 2);
+    const secondPatch = calls[1]?.args.patch as RequestSettings;
+    assert.equal(secondPatch.timeoutMs, 2000);
+    const local = harness.bag.requestSettings as RequestSettings;
+    assert.equal(local.timeoutMs, 2000);
   });
 
   it('读的是后端存的那份', async () => {

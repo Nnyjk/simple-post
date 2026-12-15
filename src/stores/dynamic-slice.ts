@@ -655,8 +655,9 @@ export const createDynamicSlice: StateCreator<AppState, [], [], DynamicSlice> = 
           staleFallback: input.staleFallback ?? null,
           enabled: input.enabled ?? null,
         });
-        // 列表随即重载：面板要显示的当前值与缓存状态都在列表里。
-        await get().loadDynamicVariables(input.projectId);
+        // 列表随即重载：面板要显示的当前值与缓存状态都在列表里。但用户可能在保存期间
+        // 已经切到别的项目；那时重载旧项目会把新项目那屏盖掉，交给新项目自己的请求。
+        await reloadIfStillActive(get, input.projectId);
         // 落库的那一份交回去：提交期间草稿若又变了，表单要把草稿改写成这条的编辑态。
         return created;
       } catch (e) {
@@ -689,7 +690,7 @@ export const createDynamicSlice: StateCreator<AppState, [], [], DynamicSlice> = 
           invalidateName(before.projectId ?? '', before.name);
           get().dropDynamicValue(before.projectId ?? '', before.name);
         }
-        await get().loadDynamicVariables(scopeOf(get(), id));
+        await reloadIfStillActive(get, scopeOf(get(), id));
         return updated;
       } catch (e) {
         console.error('[store] dynamic_variables_update failed', e);
@@ -718,7 +719,7 @@ export const createDynamicSlice: StateCreator<AppState, [], [], DynamicSlice> = 
             get().clearDynamicVariableDraft(projectId);
           }
         }
-        await get().loadDynamicVariables(scopeOf(get(), id));
+        await reloadIfStillActive(get, scopeOf(get(), id));
       } catch (e) {
         console.error('[store] dynamic_variables_delete failed', e);
         set({ dynamicError: errorText(e) });
@@ -812,7 +813,7 @@ export const createDynamicSlice: StateCreator<AppState, [], [], DynamicSlice> = 
             return { dynamicErrors: { ...s.dynamicErrors, [scope]: errors } };
           });
         }
-        await get().loadDynamicVariables(scopeOf(get(), id));
+        await reloadIfStillActive(get, scopeOf(get(), id));
         return true;
       } catch (e) {
         console.error('[store] dynamic_variables_set_override failed', e);
@@ -830,7 +831,7 @@ export const createDynamicSlice: StateCreator<AppState, [], [], DynamicSlice> = 
       // `force` 是这条动作的全部意义：不带它，后端在 TTL 内命中缓存，按钮按下去值不动。
       await get().resolveDynamicVariables(names, projectId, true);
       // 值落在取值桶里，而卡片读的是列表：不重载，值、来源徽标与取数时间都不动。
-      await get().loadDynamicVariables(projectId);
+      await reloadIfStillActive(get, projectId);
     },
 
     refreshDynamicVariable: async (id) => {
@@ -865,7 +866,7 @@ export const createDynamicSlice: StateCreator<AppState, [], [], DynamicSlice> = 
             dynamicErrors: { ...s.dynamicErrors, [scope]: errors },
           };
         });
-        await get().loadDynamicVariables(scopeOf(get(), id));
+        await reloadIfStillActive(get, scopeOf(get(), id));
       } catch (e) {
         console.error('[store] dynamic_variables_refresh failed', e);
         set({ dynamicError: errorText(e) });
@@ -896,4 +897,13 @@ function callerEnvironmentId(state: AppState): string | null {
 function scopeOf(state: AppState, id: string): string | undefined {
   const definition = state.dynamicVariables.find((v) => v.id === id);
   return definition?.projectId ?? (state.activeProjectId || undefined);
+}
+
+/**
+ * 写动作收尾时重载它所属项目的列表；但仅在用户仍停在那个项目时才发。
+ * 切走后旧项目的响应即使回来也不该覆盖当前项目的列表；新项目自己的加载会负责当前屏。
+ */
+function reloadIfStillActive(get: () => AppState, projectId: string | undefined): Promise<void> {
+  if (!projectId || get().activeProjectId !== projectId) return Promise.resolve();
+  return get().loadDynamicVariables(projectId);
 }

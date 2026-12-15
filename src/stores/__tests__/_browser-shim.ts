@@ -151,6 +151,26 @@ export function clearIpcMock(): void {
   }
 }
 
+/** 一个可手动落定的 Promise（不依赖真实定时器）。 */
+export interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (reason?: unknown) => void;
+}
+
+export function deferred<T>(): Deferred<T> {
+  type ResolversShape = {
+    withResolvers<R>(): {
+      promise: Promise<R>;
+      resolve: (value: R) => void;
+      reject: (reason?: unknown) => void;
+    };
+  };
+  // Node 已提供 `Promise.withResolvers`，但项目 tsconfig 的 lib 是 ES2022，类型里还没有它。
+  const promiseCtor = Promise as unknown as ResolversShape;
+  return promiseCtor.withResolvers<T>();
+}
+
 /**
  * 统计两次快照间 `setInterval` 调用次数的计数器。
  * 配合 `installBrowserShim` 使用。

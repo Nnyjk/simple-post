@@ -18,7 +18,7 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { installBrowserShim, installIpcMock, clearIpcMock } from './_browser-shim';
+import { installBrowserShim, installIpcMock, clearIpcMock, deferred } from './_browser-shim';
 
 import {
   creatingDraftKey,
@@ -443,6 +443,38 @@ describe('dynamic slice', () => {
 
     assert.equal(created?.id, 'd-sns');
     assert.equal(seen[0].projectId, 'p2');
+  });
+
+  it('新建完成后已切到别的项目，不用旧项目的列表覆盖当前屏', async () => {
+    const bag = makeHarness();
+    const gate = deferred<DynamicVariable>();
+    const started = deferred<void>();
+    const listCalls: unknown[] = [];
+    installIpcMock((cmd, args) => {
+      if (cmd === 'dynamic_variables_create') {
+        started.resolve(undefined);
+        return gate.promise;
+      }
+      if (cmd === 'dynamic_variables_list') {
+        listCalls.push(args);
+        return [];
+      }
+      return null;
+    });
+
+    const saving = bag.createDynamicVariable({
+      projectId: 'p1',
+      name: 'sns',
+      sourceInlineJson: '{"method":"GET","url":"http://127.0.0.1:9/points"}',
+    });
+    await started.promise;
+    bag.dynamicVariables = [view('points', 'p2')];
+    bag.activeProjectId = 'p2';
+    gate.resolve(definition('sns'));
+    await saving;
+
+    assert.deepEqual(listCalls, [], '旧项目的 reload 不该再发出去');
+    assert.equal(bag.dynamicVariables[0]?.name, 'points', '当前项目那一屏原样保留');
   });
   it('列表回来得早的那一次不会把晚发出的那一次挤掉', async () => {
     // 切项目 / 切环境时上一次请求还在路上：它带回来的是**上一个环境**下的当前值，

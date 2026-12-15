@@ -29,10 +29,28 @@ import { invokeWithRollback } from './crud-helpers';
  * 见 `setEnvironmentModuleBaseUrl` 里那几行：排队的是**请求**，乐观更新照旧立刻做。
  */
 const cellWriteQueue = new Map<string, Promise<unknown>>();
-/** 这一格最新的一次写的序号：回滚时只有它才回滚。 */
-const latestCellWrite = new Map<string, number>();
+/** 每一格尚未落库的写；与变量同一套确认值/待落库语义，只是这一格多一个字段。 */
+const cellWrites = new Map<string, KeyWrites<ModuleBaseUrl | null>>();
 /** 每一次写取一个号。 */
 let cellWriteSeq = 0;
+
+/** 只改目标格子的地址与规则，保留同一环境的其他修改。`null` 表示这个格子不存在。 */
+function withModuleCell(
+  env: Environment,
+  moduleId: string,
+  cell: ModuleBaseUrl | null,
+): Environment {
+  if (cell === null) {
+    if (!Object.hasOwn(env.moduleBaseUrls, moduleId)) return env;
+    const moduleBaseUrls = { ...env.moduleBaseUrls };
+    delete moduleBaseUrls[moduleId];
+    return { ...env, moduleBaseUrls };
+  }
+  return {
+    ...env,
+    moduleBaseUrls: { ...env.moduleBaseUrls, [moduleId]: cell },
+  };
+}
 
 /** 同一个 key 上尚未落库的写；**最后一条**决定界面显示什么。 */
 interface KeyWrites<T> {
@@ -284,29 +302,26 @@ export const createEnvironmentCrud: StateCreator<AppState, [], [], EnvironmentCr
       url: url === null ? (cell?.url ?? '') : url,
       rewrites: nextRewrites,
     };
-    const nextModuleBaseUrls = { ...prev.moduleBaseUrls };
     // 两个字段都空了就把这一格删掉，免得已清空的环境还留着一个空的 `moduleId → {}` 外壳，
     // 在任何按键比对环境对象的 UI 里都读作「这里配了地址」。
-    if (nextCell.url === '' && nextRewrites.length === 0) {
-      delete nextModuleBaseUrls[moduleId];
-    } else {
-      nextModuleBaseUrls[moduleId] = nextCell;
-    }
-    const optimistic: Environment = { ...prev, moduleBaseUrls: nextModuleBaseUrls };
+    const optimisticCell: ModuleBaseUrl | null =
+      nextCell.url === '' && nextRewrites.length === 0 ? null : nextCell;
+    const key = `${envId}:${moduleId}`;
+    const ticket = ++cellWriteSeq;
+    // 第一条在飞的写才记录服务端确认值；更晚的写看起来接在乐观值上，但那条还没落库。
+    beginKeyWrite(cellWrites, key, ticket, cell ?? null, optimisticCell);
+    const optimisticEnv = withModuleCell(prev, moduleId, optimisticCell);
     set((s) => ({
-      environments: s.environments.map((env) => (env.id === envId ? optimistic : env)),
+      environments: s.environments.map((env) => (env.id === envId ? optimisticEnv : env)),
     }));
     // 同一格子的写请求按提交的先后顺序一个接一个发出去：规则列表的每一次改动（输入框失焦、
     // 排序、删除）都会提交一次。并发发出时服务器可能先把后提交的那条处理掉，SQLite 里就留下
     // 旧的规则列表——界面显示的是新顺序，请求却按旧顺序改写。
     //
     // 排队的是**请求**：乐观更新照旧立刻做，输入框才不会卡。
-    const key = `${envId}:${moduleId}`;
-    const seq = ++cellWriteSeq;
-    latestCellWrite.set(key, seq);
     const previous = cellWriteQueue.get(key) ?? Promise.resolve();
-    const write = previous.then(() =>
-      invokeWithRollback(
+    const write = previous.then(async () => {
+      const ok = await invokeWithRollback(
         'environments_set_module_baseurl',
         () =>
           invokeCmd<Environment>(COMMANDS.environmentsSetModuleBaseurl, {
@@ -316,15 +331,24 @@ export const createEnvironmentCrud: StateCreator<AppState, [], [], EnvironmentCr
             rewrites,
           }),
         () => {
-          // 只有这一格**最新**的那次写失败时才回滚：更早的那次失败时，后来的写已经把界面
-          // 更新过了，回滚会把用户刚改的内容一起抹掉。
-          if (latestCellWrite.get(key) !== seq) return;
+          // 连排队的两次都失败时，只按「剩下还在飞的写」回退；都落定了就回到服务端确认过的
+          // 那一格，而不是某次调用前抓下的乐观快照（那可能从未落库）。
+          const shown = settleKeyWrite(cellWrites, key, ticket, false);
+          if (shown === undefined) return;
           set((s) => ({
-            environments: s.environments.map((env) => (env.id === envId ? prev : env)),
+            environments: s.environments.map((env) => {
+              if (env.id !== envId) return env;
+              // 单次写且期间环境没有被别处改过：直接还回写前的环境引用，避免整份对象
+              // 明明内容未变却被换成新引用，触发无关的按键/选择器重算。
+              if (env === optimisticEnv && shown === (cell ?? null)) return prev;
+              return withModuleCell(env, moduleId, shown);
+            }),
           }));
         },
-      ),
-    );
+      );
+      if (ok) settleKeyWrite(cellWrites, key, ticket, true);
+      return ok;
+    });
     cellWriteQueue.set(key, write);
     return write;
   },

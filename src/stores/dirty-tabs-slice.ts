@@ -55,18 +55,20 @@ export interface DirtyTabsSliceActions {
   requestCloseAllTabs: () => void;
   /**
    * 提交给定标签上未保存的编辑而不关闭它。对 endpoint 标签意味着通过 `updateEndpointDetail`
-   * 应用 URL / method 草稿并清掉草稿。对其他标签，行内编辑（若有）在标签卸载时会自行提交，
-   * 所以对它们是空操作。
+   * 应用 URL / method 草稿并清掉草稿；对 endpoint-draft 标签则真正保存草稿。
+   * 返回这次保存是否成功；失败或保存期间又有新编辑时返回 `false`，调用方必须保留标签。
    */
-  saveDirtyTab: (tabId: string) => void;
+  saveDirtyTab: (tabId: string) => Promise<boolean>;
   /**
    * 把 `pendingDirtyClose.index` 往前推一步，走到末尾则清空批次。
    * DirtyCloseDialog 的"保存" / "直接关闭" / "全部保存"按钮使用。
    *
    * `cancel` 是第四个动作：**不关闭任何标签**，只把批次清掉。用户关掉提示栏（点标题行的 ×
    * 或按 Esc）走的就是它 —— 关掉提示栏意味着用户改变了主意，不能顺手把他的未保存修改丢掉。
+   *
+   * 保存动作是异步的：只有当前标签真的保存成功才会关闭它；失败时批次停在原处、标签继续打开。
    */
-  resolveDirtyClose: (action: 'cancel' | 'discard' | 'save' | 'saveAll') => void;
+  resolveDirtyClose: (action: 'cancel' | 'discard' | 'save' | 'saveAll') => Promise<void>;
   /** 把给定的标签 id 过滤成当前标脏的那些。请求关闭路径共用的内部助手。 */
   partitionDirty: (targetIds: string[]) => string[];
 }
@@ -93,127 +95,166 @@ function closeWithDirtyGuard(
   }
 }
 
-export const createDirtyTabsSlice: StateCreator<AppState, [], [], DirtyTabsSlice> = (set, get) => ({
-  // 启动时没有待关闭批次。DirtyCloseDialog 只在它变成非 null 时才挂载。
-  pendingDirtyClose: null,
+export const createDirtyTabsSlice: StateCreator<AppState, [], [], DirtyTabsSlice> = (set, get) => {
+  // 保存动作跨 await；连点「保存」不能并发跑同一批、更不能在第一次保存未落定时推进两次队列。
+  let closing = false;
 
-  // ---------- 带脏守卫的关闭路径 ----------
-  // 上面那些不带守卫的 closeTab / closeAllTabs / closeSavedTabs 仍然导出：
-  //   - `closeTab` 是「真的关掉」那个内部原语，对话框和 delete* 动作都调它。
-  //   - `closeAllTabs` 在**确定**没有脏标签时很方便（例如新导入的数据把一切清空）。
-  // WorkspaceTabs 标签条与右键菜单用的是 `requestClose*`，走脏守卫。
+  return {
+    // 启动时没有待关闭批次。DirtyCloseDialog 只在它变成非 null 时才挂载。
+    pendingDirtyClose: null,
 
-  /**
-   * 内部助手——把某个关闭动作打算关掉的标签 id 列表分成「直接丢弃」的一批（干净标签）和
-   * 「问用户」的一批（脏标签）。返回脏的那部分；干净的那些由调用方通过现成的 closeTab
-   * 原语负责关闭。
-   */
-  partitionDirty: (targetIds: string[]) => {
-    const state = get();
-    const dirtySet = state.dirtyTabIds;
-    return targetIds.filter((id) => dirtySet.has(id));
-  },
+    // ---------- 带脏守卫的关闭路径 ----------
+    // 上面那些不带守卫的 closeTab / closeAllTabs / closeSavedTabs 仍然导出：
+    //   - `closeTab` 是「真的关掉」那个内部原语，对话框和 delete* 动作都调它。
+    //   - `closeAllTabs` 在**确定**没有脏标签时很方便（例如新导入的数据把一切清空）。
+    // WorkspaceTabs 标签条与右键菜单用的是 `requestClose*`，走脏守卫。
 
-  requestCloseTab: (tabId) => {
-    const state = get();
-    if (!state.openTabs.some((t) => t.id === tabId)) return;
-    if (state.dirtyTabIds.has(tabId)) {
-      // 脏——只为这一个打开对话框。不脏的快速路径在这里没有意义，因为没有别的标签要关。
-      set({ pendingDirtyClose: { tabIds: [tabId], index: 0 } });
-      return;
-    }
-    get().closeTab(tabId);
-  },
+    /**
+     * 内部助手——把某个关闭动作打算关掉的标签 id 列表分成「直接丢弃」的一批（干净标签）和
+     * 「问用户」的一批（脏标签）。返回脏的那部分；干净的那些由调用方通过现成的 closeTab
+     * 原语负责关闭。
+     */
+    partitionDirty: (targetIds: string[]) => {
+      const state = get();
+      const dirtySet = state.dirtyTabIds;
+      return targetIds.filter((id) => dirtySet.has(id));
+    },
 
-  requestCloseOthers: (exceptTabId) => {
-    const state = get();
-    // 不传 `exceptTabId` 时保留活动标签 —— 标签条末尾那个「关闭其他标签」按钮走的就是
-    // 这条。传了则以那个标签为基准 —— 右键菜单的「关闭其他」以被右键的那个标签为准。
-    const keep = exceptTabId ?? state.activeTabId;
-    const targetIds = state.openTabs.filter((t) => t.id !== keep).map((t) => t.id);
-    closeWithDirtyGuard(set, get, targetIds);
-  },
-
-  requestCloseLeft: (tabId) => {
-    const index = get().openTabs.findIndex((t) => t.id === tabId);
-    if (index < 0) return;
-    // 左侧 = 标签条上排在它前面的那些。
-    const targetIds = get()
-      .openTabs.slice(0, index)
-      .map((t) => t.id);
-    closeWithDirtyGuard(set, get, targetIds);
-  },
-
-  requestCloseRight: (tabId) => {
-    const index = get().openTabs.findIndex((t) => t.id === tabId);
-    if (index < 0) return;
-    const targetIds = get()
-      .openTabs.slice(index + 1)
-      .map((t) => t.id);
-    closeWithDirtyGuard(set, get, targetIds);
-  },
-
-  requestCloseAllTabs: () => {
-    const targetIds = get().openTabs.map((t) => t.id);
-    closeWithDirtyGuard(set, get, targetIds);
-  },
-
-  saveDirtyTab: (tabId) => {
-    const state = get();
-    const tab = state.openTabs.find((t) => t.id === tabId);
-    if (!tab) return;
-    if (tab.kind === 'endpoint' && state.endpointDrafts[tabId]) {
-      // `saveDirtyTab` 把草稿应用到已存的 endpoint，然后清掉草稿。逻辑与 HttpTester 的 `handleSave` 相同，使对话框的「保存」与按钮的保存落出同样的结果。
-      const draft = state.endpointDrafts[tabId]!;
-      // 每个草稿字段都住在 `endpoint_details`，故 `updateEndpointDetail` 把草稿应用在那里而
-      // 不是节点上：一次跨两张表的 `updateEndpoint` 正是这次划分要避免的——重命名一个 endpoint
-      // 不该顺手改写请求配置。`draftToPatch` 与 HttpTester 的 Save 按钮用的是同一份映射。
-      const patch = draftToPatch(draft);
-      if (Object.keys(patch).length > 0) state.updateEndpointDetail(tabId, patch);
-      state.clearEndpointDraft(tabId);
-      return;
-    }
-    // project / module / collection / settings —— 脏状态来自一次在途的行内改名。关掉标签
-    // （下一步）会卸载编辑器，失焦就会触发它自己的提交，故 `saveDirtyTab` 无事可做。
-  },
-
-  resolveDirtyClose: (action) => {
-    const state = get();
-    const batch = state.pendingDirtyClose;
-    if (!batch) return;
-    const currentId = batch.tabIds[batch.index];
-    if (!currentId) {
-      set({ pendingDirtyClose: null });
-      return;
-    }
-    if (action === 'cancel') {
-      // 用户关掉了提示栏（点标题行的 × 或按 Esc）—— 他改主意了，这一批标签一个都不该关，
-      // 未保存的修改也要原样留着。故这里只清空批次，不碰任何标签。
-      set({ pendingDirtyClose: null });
-      return;
-    }
-    if (action === 'saveAll') {
-      // 这里提交队列里剩下的每一个标签，然后全部关掉并清空批次。用不带守卫的 `closeTab`，否则它会重入守卫把自己重新排进队列。
-      for (let i = batch.index; i < batch.tabIds.length; i++) {
-        state.saveDirtyTab(batch.tabIds[i]);
-        state.closeTab(batch.tabIds[i]);
+    requestCloseTab: (tabId) => {
+      const state = get();
+      if (!state.openTabs.some((t) => t.id === tabId)) return;
+      if (state.dirtyTabIds.has(tabId)) {
+        // 脏——只为这一个打开对话框。不脏的快速路径在这里没有意义，因为没有别的标签要关。
+        set({ pendingDirtyClose: { tabIds: [tabId], index: 0 } });
+        return;
       }
-      set({ pendingDirtyClose: null });
-      return;
-    }
-    if (action === 'save') {
-      state.saveDirtyTab(currentId);
-      state.closeTab(currentId);
-      const nextIndex = batch.index + 1;
-      if (nextIndex >= batch.tabIds.length) {
+      get().closeTab(tabId);
+    },
+
+    requestCloseOthers: (exceptTabId) => {
+      const state = get();
+      // 不传 `exceptTabId` 时保留活动标签 —— 标签条末尾那个「关闭其他标签」按钮走的就是
+      // 这条。传了则以那个标签为基准 —— 右键菜单的「关闭其他」以被右键的那个标签为准。
+      const keep = exceptTabId ?? state.activeTabId;
+      const targetIds = state.openTabs.filter((t) => t.id !== keep).map((t) => t.id);
+      closeWithDirtyGuard(set, get, targetIds);
+    },
+
+    requestCloseLeft: (tabId) => {
+      const index = get().openTabs.findIndex((t) => t.id === tabId);
+      if (index < 0) return;
+      // 左侧 = 标签条上排在它前面的那些。
+      const targetIds = get()
+        .openTabs.slice(0, index)
+        .map((t) => t.id);
+      closeWithDirtyGuard(set, get, targetIds);
+    },
+
+    requestCloseRight: (tabId) => {
+      const index = get().openTabs.findIndex((t) => t.id === tabId);
+      if (index < 0) return;
+      const targetIds = get()
+        .openTabs.slice(index + 1)
+        .map((t) => t.id);
+      closeWithDirtyGuard(set, get, targetIds);
+    },
+
+    requestCloseAllTabs: () => {
+      const targetIds = get().openTabs.map((t) => t.id);
+      closeWithDirtyGuard(set, get, targetIds);
+    },
+
+    saveDirtyTab: async (tabId) => {
+      const state = get();
+      const tab = state.openTabs.find((t) => t.id === tabId);
+      if (!tab) return true;
+      if (tab.kind === 'endpoint-draft') {
+        // 草稿没有已存行可 patch：必须先 `nodes_create` 落库，成功后才能丢弃草稿并关标签。
+        // 旧实现把它当普通 endpoint 漏掉了，随后 `closeTab` 会把草稿整份删掉。
+        return (await get().saveDraftEndpoint(tabId)) !== null;
+      }
+      if (tab.kind === 'endpoint' && state.endpointDrafts[tabId]) {
+        // `saveDirtyTab` 把草稿应用到已存的 endpoint，然后清掉草稿。逻辑与 HttpTester 的 `handleSave` 相同，使对话框的「保存」与按钮的保存落出同样的结果。
+        const draft = state.endpointDrafts[tabId]!;
+        // 每个草稿字段都住在 `endpoint_details`，故 `updateEndpointDetail` 把草稿应用在那里而
+        // 不是节点上：一次跨两张表的 `updateEndpoint` 正是这次划分要避免的——重命名一个 endpoint
+        // 不该顺手改写请求配置。`draftToPatch` 与 HttpTester 的 Save 按钮用的是同一份映射。
+        const patch = draftToPatch(draft);
+        if (Object.keys(patch).length > 0) {
+          const rejected = await get().updateEndpointDetail(tabId, patch);
+          if (rejected !== null) return false;
+        }
+        const latest = get().endpointDrafts[tabId];
+        if (latest === undefined) return true;
+        if (latest !== draft) {
+          // 保存期间又改了草稿：刚写进去的是旧快照，不能把新的未保存编辑顺手清掉。
+          // 保留标签与草稿，用户再点保存才会把新值写进去。
+          return false;
+        }
+        get().clearEndpointDraft(tabId);
+        return true;
+      }
+      // project / module / collection / settings —— 脏状态来自一次在途的行内改名。关掉标签
+      // （下一步）会卸载编辑器，失焦就会触发它自己的提交，故 `saveDirtyTab` 无事可做。
+      return true;
+    },
+
+    resolveDirtyClose: async (action) => {
+      const state = get();
+      const batch = state.pendingDirtyClose;
+      if (!batch) return;
+      const currentId = batch.tabIds[batch.index];
+      if (!currentId) {
         set({ pendingDirtyClose: null });
-      } else {
-        set({ pendingDirtyClose: { tabIds: batch.tabIds, index: nextIndex } });
+        return;
       }
-      return;
-    }
-    // action === 'discard' —— 这里不保存直接关掉当前标签，并中止队列其余部分。用户其他脏标签保持打开，免得别的内容没经过他同意就丢掉。
-    state.closeTab(currentId);
-    set({ pendingDirtyClose: null });
-  },
-});
+      if (action === 'cancel') {
+        // 用户关掉了提示栏（点标题行的 × 或按 Esc）—— 他改主意了，这一批标签一个都不该关，
+        // 未保存的修改也要原样留着。故这里只清空批次，不碰任何标签。
+        set({ pendingDirtyClose: null });
+        return;
+      }
+      if (action === 'discard') {
+        // 不保存直接关掉当前标签，并中止队列其余部分。用户其他脏标签保持打开，免得别的内容没经过他同意就丢掉。
+        state.closeTab(currentId);
+        set({ pendingDirtyClose: null });
+        return;
+      }
+      if (closing) return;
+      closing = true;
+      try {
+        if (action === 'saveAll') {
+          // 逐个保存队列里剩下的标签；中间任何一个失败都停在那里，不能关掉没存下来的标签。
+          for (let i = batch.index; i < batch.tabIds.length; i++) {
+            const tabId = batch.tabIds[i];
+            const ok = await get().saveDirtyTab(tabId);
+            if (!ok) {
+              set({ pendingDirtyClose: { tabIds: batch.tabIds, index: i } });
+              return;
+            }
+            if (get().pendingDirtyClose !== batch) return;
+            get().closeTab(tabId);
+          }
+          set({ pendingDirtyClose: null });
+          return;
+        }
+        // action === 'save' —— 只处理当前标签；保存成功后它可能已经自行关了草稿标签并打开新接口。
+        const ok = await get().saveDirtyTab(currentId);
+        if (!ok) {
+          set({ pendingDirtyClose: { tabIds: batch.tabIds, index: batch.index } });
+          return;
+        }
+        if (get().pendingDirtyClose !== batch) return;
+        get().closeTab(currentId);
+        const nextIndex = batch.index + 1;
+        if (nextIndex >= batch.tabIds.length) {
+          set({ pendingDirtyClose: null });
+        } else {
+          set({ pendingDirtyClose: { tabIds: batch.tabIds, index: nextIndex } });
+        }
+      } finally {
+        closing = false;
+      }
+    },
+  };
+};

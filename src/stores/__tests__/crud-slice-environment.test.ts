@@ -167,6 +167,41 @@ describe('crud-slice: 环境值的 null 删除契约', () => {
     assert.strictEqual(harness.bag.environments[0], original);
   });
 
+  it('连续两次模块地址写都失败时回到确认值，而不是前一次的乐观快照', async () => {
+    const original = makeEnvironment({
+      moduleBaseUrls: { 'mod-1': { url: 'https://api.example.test' } },
+    });
+    const harness = makeCrudHarness({}, [original]);
+    installIpcMock(async () => {
+      throw new Error('cell write failed');
+    });
+
+    const first = harness.slice.setEnvironmentModuleBaseUrl(
+      'env-1',
+      'mod-1',
+      'https://first.example.test',
+      null,
+    );
+    const second = harness.slice.setEnvironmentModuleBaseUrl(
+      'env-1',
+      'mod-1',
+      'https://second.example.test',
+      null,
+    );
+    assert.equal(
+      harness.bag.environments[0].moduleBaseUrls['mod-1']?.url,
+      'https://second.example.test',
+      '乐观写入立刻显示最后一次',
+    );
+    assert.deepEqual(await Promise.all([first, second]), [false, false]);
+
+    assert.deepEqual(
+      harness.bag.environments[0].moduleBaseUrls['mod-1'],
+      { url: 'https://api.example.test' },
+      '两条都失败后必须回到服务端确认过的地址',
+    );
+  });
+
   it('重命名只发一次 environments_rename_var，不再拆成删除+写入两次调用', async () => {
     // 从两次 `environments_set_var`（先 null 再赋值）改成一次调用，是因为前者是两个
     // 事务、中间有一个变量不存在的窗口。现在改名是一次原子的后端调用。

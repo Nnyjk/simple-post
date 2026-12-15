@@ -302,79 +302,95 @@ export async function loadResponseHistoryKeep(): Promise<number> {
   return clampHistoryKeep(stored);
 }
 
-export const createUiPrefs: StateCreator<AppState, [], [], UiPrefs> = (set, get) => ({
-  theme: initialTheme,
-  endpointSurfaces: {},
-  requestSettings: REQUEST_SETTINGS_DEFAULTS,
-  responseHistoryKeep: RESPONSE_HISTORY_KEEP_DEFAULT,
-  githubMirror: readGithubMirror(),
+export const createUiPrefs: StateCreator<AppState, [], [], UiPrefs> = (set, get) => {
+  // 请求设置在后端是**全量替换**：两次快速修改若并发发出，后一次可能先到、前一次后到，
+  // 库里最终留下的是旧的整份设置。按调用顺序串行发送，每次发的是调用当时合并出的完整值。
+  let settingsWrite: Promise<void> = Promise.resolve();
+  // 保留条数同理：串行写，保证服务端裁剪顺序与界面最后一次选择一致。
+  let keepWrite: Promise<void> = Promise.resolve();
+  return {
+    theme: initialTheme,
+    endpointSurfaces: {},
+    requestSettings: REQUEST_SETTINGS_DEFAULTS,
+    responseHistoryKeep: RESPONSE_HISTORY_KEEP_DEFAULT,
+    githubMirror: readGithubMirror(),
 
-  /** 换某个接口的工作面。会话内有效，不写偏好；回到 `work` 即删掉这一条。 */
-  setEndpointSurface: (endpointId, surface) =>
-    set((s) => {
-      // 回到 `work` 就删掉这一条：缺席与 `'work'` 同义，留着只会让映射无限长。
-      if (surface === 'work') {
-        if (!(endpointId in s.endpointSurfaces)) return {};
-        const next = { ...s.endpointSurfaces };
-        delete next[endpointId];
-        return { endpointSurfaces: next };
-      }
-      return { endpointSurfaces: { ...s.endpointSurfaces, [endpointId]: surface } };
-    }),
-  /**
-   * 换主题。只写 localStorage——主题是渲染层的事，后端读不到也不需要。
-   *
-   * 合并而不是整份替换：这份偏好里还有「上次停留的项目」，整份替换会把它抹掉，于是换一次
-   * 主题就让刷新后回到欢迎页。
-   */
-  setTheme: (t) => {
-    set({ theme: t });
-    savePrefs({ ...loadPrefs(), theme: t });
-  },
-  /** 换 GitHub 镜像。合并写回偏好，`direct` 时删键。 */
-  setGithubMirror: (id) => {
-    set({ githubMirror: id });
-    saveGithubMirror(id);
-  },
-  /**
-   * 改请求旋钮。本地副本立刻更新（界面不等 IPC），同时把**完整设置**写进后端——web 形态的
-   * `/api/request-settings` 是全量替换语义，发补丁会丢掉其它几项。
-   *
-   * TLS 那一组是四个字段的**整体**，故合并时要逐字段合并：只改「跳过证书校验」时，另外三个
-   * 证书路径必须原样带过去，否则后端会把它们收成缺省值。
-   */
-  updateRequestSettings: (patch) => {
-    const current = get().requestSettings;
-    const next: RequestSettings = {
-      ...current,
-      ...patch,
-      tls: { ...current.tls, ...patch.tls },
-    };
-    set({ requestSettings: next });
-    // 写库。web 形态的 `/api/request-settings` 是**全量替换**语义，故这里发的是合并后
-    // 的完整设置而不是补丁 —— 两种传输收到的都是同一份完整取值。
-    void invokeCmd(COMMANDS.requestSettingsUpdate, { patch: next }).catch((e: unknown) => {
-      console.error('[store] request settings update failed', e);
-    });
-  },
+    /** 换某个接口的工作面。会话内有效，不写偏好；回到 `work` 即删掉这一条。 */
+    setEndpointSurface: (endpointId, surface) =>
+      set((s) => {
+        // 回到 `work` 就删掉这一条：缺席与 `'work'` 同义，留着只会让映射无限长。
+        if (surface === 'work') {
+          if (!(endpointId in s.endpointSurfaces)) return {};
+          const next = { ...s.endpointSurfaces };
+          delete next[endpointId];
+          return { endpointSurfaces: next };
+        }
+        return { endpointSurfaces: { ...s.endpointSurfaces, [endpointId]: surface } };
+      }),
+    /**
+     * 换主题。只写 localStorage——主题是渲染层的事，后端读不到也不需要。
+     *
+     * 合并而不是整份替换：这份偏好里还有「上次停留的项目」，整份替换会把它抹掉，于是换一次
+     * 主题就让刷新后回到欢迎页。
+     */
+    setTheme: (t) => {
+      set({ theme: t });
+      savePrefs({ ...loadPrefs(), theme: t });
+    },
+    /** 换 GitHub 镜像。合并写回偏好，`direct` 时删键。 */
+    setGithubMirror: (id) => {
+      set({ githubMirror: id });
+      saveGithubMirror(id);
+    },
+    /**
+     * 改请求旋钮。本地副本立刻更新（界面不等 IPC），同时把**完整设置**写进后端——web 形态的
+     * `/api/request-settings` 是全量替换语义，发补丁会丢掉其它几项。
+     *
+     * TLS 那一组是四个字段的**整体**，故合并时要逐字段合并：只改「跳过证书校验」时，另外三个
+     * 证书路径必须原样带过去，否则后端会把它们收成缺省值。
+     */
+    updateRequestSettings: (patch) => {
+      const current = get().requestSettings;
+      const next: RequestSettings = {
+        ...current,
+        ...patch,
+        tls: { ...current.tls, ...patch.tls },
+      };
+      set({ requestSettings: next });
+      // 写库。web 形态的 `/api/request-settings` 是**全量替换**语义，故这里发的是合并后
+      // 的完整设置而不是补丁 —— 两种传输收到的都是同一份完整取值。串行队列保证落库顺序
+      // 与调用顺序一致；一次失败不挡住后面那次（日志照旧记录）。
+      settingsWrite = settingsWrite.then(() =>
+        invokeCmd(COMMANDS.requestSettingsUpdate, { patch: next }).then(
+          () => undefined,
+          (e: unknown) => {
+            console.error('[store] request settings update failed', e);
+          },
+        ),
+      );
+    },
 
-  /**
-   * 改保留条数。本地副本立刻更新（界面不等 IPC），随后写库。
-   *
-   * 服务端写完会按新条数裁一遍库里的行，故本地那份历史列表也要按同一条规则裁一次，否则界面会
-   * 多显示库里已经没有的行。裁的动作住在 `ui-response` 切片，这里经 `get()` 调它。
-   */
-  updateResponseHistoryKeep: (keep) => {
-    const next = clampHistoryKeep(keep);
-    set({ responseHistoryKeep: next });
-    void invokeCmd<number>(COMMANDS.responseHistoryKeepSet, { keep: next })
-      .then((applied) => {
-        const effective = clampHistoryKeep(applied);
-        set({ responseHistoryKeep: effective });
-        get().trimResponseHistory(effective);
-      })
-      .catch((e: unknown) => {
-        console.error('[store] response history keep update failed', e);
-      });
-  },
-});
+    /**
+     * 改保留条数。本地副本立刻更新（界面不等 IPC），随后写库。
+     *
+     * 服务端写完会按新条数裁一遍库里的行，故本地那份历史列表也要按同一条规则裁一次，否则界面会
+     * 多显示库里已经没有的行。裁的动作住在 `ui-response` 切片，这里经 `get()` 调它。
+     */
+    updateResponseHistoryKeep: (keep) => {
+      const next = clampHistoryKeep(keep);
+      set({ responseHistoryKeep: next });
+      keepWrite = keepWrite.then(() =>
+        invokeCmd<number>(COMMANDS.responseHistoryKeepSet, { keep: next }).then(
+          (applied) => {
+            const effective = clampHistoryKeep(applied);
+            set({ responseHistoryKeep: effective });
+            get().trimResponseHistory(effective);
+          },
+          (e: unknown) => {
+            console.error('[store] response history keep update failed', e);
+          },
+        ),
+      );
+    },
+  };
+};
