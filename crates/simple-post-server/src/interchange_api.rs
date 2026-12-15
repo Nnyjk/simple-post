@@ -59,65 +59,70 @@ pub async fn import_preview(
     opts: &ImportPreviewOpts,
 ) -> Result<ImportPreviewDto, AppError> {
     let source = resolve_content(pool, opts.content.as_deref(), opts.url.as_deref()).await?;
-    let (format, parsed) = import::sniff_and_parse(&source.text)?;
-
-    // 去重账本只灌**已落库**的行：预览要回答的是「这些条目项目里已经有了吗」，而这个答案必须与
-    // 真正落库时用的是同一本账。用 `contains`（不记账），否则这份预览会替落库先把账记上一遍。
-    // 「这个项目能不能接住这份文档」是同一批只读，搭同一次连接走完。整段读取搬去阻塞线程，
-    // 交换树随闭包进出，不复制。
-    let exchange = parsed.exchange;
+    // 解析与 DTO 投影整体挪到阻塞线程：16 MiB 级 JSON/YAML 的解析、去重扫描与分组是
+    // 同步 CPU/DB 工作，放在 Tokio worker 上会饿死其他请求。与 commit/export 走同一套
+    // `db_async` 口径。
+    let pool = pool.clone();
     let project_id = opts.project_id.clone();
-    let (duplicates, plan, exchange) = crate::db_async::with_conn(pool, move |conn| {
-        let existing = db::endpoint_details::list_by_root(conn, &project_id)?;
-        let mut set = FingerprintSet::new();
-        set.absorb_details(existing.iter());
-        let dup = mark_duplicates(&exchange, &set);
-        let plan = plan_base_url(conn, &project_id, &exchange)?;
-        Ok((dup, plan, exchange))
+    crate::db_async::run(move || {
+        let (format, parsed) = import::sniff_and_parse(&source.text)?;
+        let parsed_environments = parsed.environments;
+        let exchange = parsed.exchange;
+
+        // 去重账本只灌**已落库**的行：预览要回答的是「这些条目项目里已经有了吗」，而这个答案必须与
+        // 真正落库时用的是同一本账。用 `contains`（不记账），否则这份预览会替落库先把账记上一遍。
+        // 「这个项目能不能接住这份文档」是同一批只读，搭同一次连接走完。
+        let (duplicates, plan, exchange) = db::with_conn(&pool, move |conn| {
+            let existing = db::endpoint_details::list_by_root(conn, &project_id)?;
+            let mut set = FingerprintSet::new();
+            set.absorb_details(existing.iter());
+            let dup = mark_duplicates(&exchange, &set);
+            let plan = plan_base_url(conn, &project_id, &exchange)?;
+            Ok((dup, plan, exchange))
+        })?;
+
+        let groups = project_modules(&exchange.modules, &duplicates, &exchange);
+        let counts = TransferCounts {
+            groups: count_groups(&groups),
+            endpoints: exchange.endpoint_count(),
+            duplicates: duplicates.len(),
+        };
+
+        // 多个地址的理由在预览里就得说，否则用户勾完才发现地址没落进任何一格。
+        let mut diagnostics = exchange.diagnostics.clone();
+        if let Some(d) = plan.multiple_diagnostic() {
+            diagnostics.push(d);
+        }
+
+        Ok(ImportPreviewDto {
+            format: format.as_str().to_string(),
+            format_label: format.label().to_string(),
+            title: non_empty(exchange.project_name.clone())
+                .or_else(|| exchange.project_description.clone()),
+            source_name: source.name,
+            groups,
+            counts,
+            diagnostics,
+            base_urls: plan
+                .candidates
+                .iter()
+                .map(|url| ProposedBaseUrlDto {
+                    url: url.clone(),
+                    environment_name: plan.environment.as_ref().map(|e| e.name.clone()),
+                })
+                .collect(),
+            environments: parsed_environments
+                .iter()
+                .map(|e| ImportedEnvironmentDto {
+                    name: e.name.clone(),
+                    variable_count: e.variables.len(),
+                    disabled_variable_count: e.disabled_variables.len(),
+                })
+                .collect(),
+            resolved_content: source.from_url.then_some(source.text),
+        })
     })
-    .await?;
-
-    let groups = project_modules(&exchange.modules, &duplicates, &exchange);
-    let counts = TransferCounts {
-        groups: count_groups(&groups),
-        endpoints: exchange.endpoint_count(),
-        duplicates: duplicates.len(),
-    };
-
-    // 多个地址的理由在预览里就得说，否则用户勾完才发现地址没落进任何一格。
-    let mut diagnostics = exchange.diagnostics.clone();
-    if let Some(d) = plan.multiple_diagnostic() {
-        diagnostics.push(d);
-    }
-
-    Ok(ImportPreviewDto {
-        format: format.as_str().to_string(),
-        format_label: format.label().to_string(),
-        title: non_empty(exchange.project_name.clone())
-            .or_else(|| exchange.project_description.clone()),
-        source_name: source.name,
-        groups,
-        counts,
-        diagnostics,
-        base_urls: plan
-            .candidates
-            .iter()
-            .map(|url| ProposedBaseUrlDto {
-                url: url.clone(),
-                environment_name: plan.environment.as_ref().map(|e| e.name.clone()),
-            })
-            .collect(),
-        environments: parsed
-            .environments
-            .iter()
-            .map(|e| ImportedEnvironmentDto {
-                name: e.name.clone(),
-                variable_count: e.variables.len(),
-                disabled_variable_count: e.disabled_variables.len(),
-            })
-            .collect(),
-        resolved_content: source.from_url.then_some(source.text),
-    })
+    .await
 }
 
 /// 把勾中的条目落进目标模块。**重新解析同一份 `content`，不重跑 URL 拉取**：预览已经把 URL

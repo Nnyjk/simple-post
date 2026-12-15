@@ -50,14 +50,13 @@
 #
 # ---- 口令 --------------------------------------------------------------
 #
-# 下面**不设** `SIMPLE_POST_WEB_PASSWORD` 时，`/api/*` 与 `/mcp` 不鉴权。
-# 这里不能写成 `SIMPLE_POST_WEB_PASSWORD: ""`：服务端 `auth.rs` 的判据是
-# 「这个变量有没有被设置」，不是「值是不是空」——变量未设置时鉴权中间件直接放行；
-# 写成空串就变成鉴权开启，且要求请求带上一个空的 bearer 口令，
-# 结果是所有 `/api/*` 返回 401。
+# 服务端在绑定 `0.0.0.0` 且没有口令时会拒绝启动。在 Portainer 的 Stack
+# Environment variables 里提供 `SP_WEB_PASSWORD`（或在下面 environment 里填一句
+# 非空口令）；未提供时本文件里的 `:?` 会让建栈直接失败，而不是起一个无鉴权的
+# 对外服务。
 #
-# 代价：同网段任何人都能调用 API，其中 `POST /api/http/send` 可以向任意 http(s)
-# 地址发请求。要开启鉴权，把下面那行取消注释并填一句非空口令即可。
+# 不能写成 `SIMPLE_POST_WEB_PASSWORD: ""`：空串经服务端归一后等同没有口令，
+# 服务端会拒绝绑定 0.0.0.0 并退出。
 # =============================================================================
 
 version: '3.8'
@@ -74,15 +73,15 @@ services:
       # 记录与 preferences 行都落在这个卷里。
       SIMPLE_POST_DATA_DIR: /data
 
-      # 口令：不设这个变量，`/api/*` 与 `/mcp` 不鉴权。理由见文件头。
-      # SIMPLE_POST_WEB_PASSWORD: "换成你的口令"
+      # 必填：服务端绑定 0.0.0.0 时要求非空口令。可在 Portainer 的 Stack
+      # Environment variables 里设置 SP_WEB_PASSWORD，或直接在下面写口令。
+      SIMPLE_POST_WEB_PASSWORD: ${SP_WEB_PASSWORD:?SP_WEB_PASSWORD must be set to a non-empty value}
 
       RUST_LOG: info
 
       # 更新命令：`POST /api/update/apply` 用 `sh -c` 执行它，界面据此决定要不要
-      # 显示「立即执行更新」。留空 = 未声明。声明了还要设
-      # `SIMPLE_POST_WEB_PASSWORD`（本文件里那一行默认是注释掉的，故默认不开口令
-      # 模式），两条同时成立才可执行。
+      # 显示「立即执行更新」。留空 = 未声明。本文件结合 `:?` 已强制要求非空口令，
+      # 故口令模式恒成立；命令本身非空即可执行。
       #
       # 镜像里没有 docker CLI（运行阶段不装任何包），命令只能落在 bash 与
       # coreutils 之内，例如调一个旁车或宿主 agent 的 HTTP 接口；

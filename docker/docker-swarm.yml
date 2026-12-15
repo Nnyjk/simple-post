@@ -44,9 +44,9 @@ services:
     environment:
       SIMPLE_POST_DATA_DIR: /data
 
-      # See docker/docker-compose.yml for the full warning: an empty password leaves
-      # `/api/*` and the MCP endpoint unauthenticated on a `0.0.0.0` listener.
-      SIMPLE_POST_WEB_PASSWORD: ${SP_WEB_PASSWORD:-}
+      # Required: the server refuses to bind 0.0.0.0 without a password, and
+      # `:?` makes `docker stack deploy` fail when SP_WEB_PASSWORD is unset/empty.
+      SIMPLE_POST_WEB_PASSWORD: ${SP_WEB_PASSWORD:?SP_WEB_PASSWORD must be set to a non-empty value}
       RUST_LOG: ${SP_RUST_LOG:-info}
 
       # 「这台机器怎么更新」的那条命令：`POST /api/update/apply` 用 `sh -c` 执行它，

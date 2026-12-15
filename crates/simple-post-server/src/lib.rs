@@ -87,6 +87,18 @@ pub use simple_post_interchange as interchange;
 // 白名单）交给 router，而 `mcp::serve_http` 没有这些参数。
 pub use simple_post_mcp::{daemon_http, mcp};
 
+/// daemon 的监听地址/配置是否要求口令。`bind` 或配置里的 `host` 任一不是回环，或
+/// `allow_remote` 打开了，就必须有非空口令；回环且未开远程保持本地无口令体验。
+fn ensure_mcp_password(
+    bind: &str,
+    config: &crate::domain::McpHttpConfig,
+    password: Option<&str>,
+) -> Result<(), String> {
+    let bind_is_loopback =
+        crate::auth::is_loopback_bind(bind) && crate::auth::is_loopback_bind(&config.host);
+    crate::auth::ensure_password_for_exposure(bind_is_loopback, config.allow_remote, password)
+}
+
 /// CLI 子命令 `mcp` 的入口。负责数据目录解析、DB 初始化、axum serve、端口记录写入，
 /// 以及 SIGINT/SIGTERM 关闭。
 ///
@@ -122,6 +134,17 @@ pub fn run_mcp(
     // 403 的 daemon。
     if let Err(e) = http_config.validate() {
         eprintln!("[mcp] invalid listener configuration: {e}");
+        std::process::exit(2);
+    }
+
+    let password = password
+        .map(|p| p.trim().to_string())
+        .filter(|p| !p.is_empty());
+
+    // 对外暴露的 daemon 必须有 bearer 闸：`--bind 0.0.0.0 --allow-remote` 却没有口令
+    // 等于把 MCP 工具裸露给整个网络。回环且未开远程的默认形态保持无口令。
+    if let Err(msg) = ensure_mcp_password(&bind, &http_config, password.as_deref()) {
+        eprintln!("[mcp] {msg}");
         std::process::exit(2);
     }
 
@@ -301,3 +324,26 @@ pub fn init_tracing() {
 #[cfg(test)]
 #[path = "registry_parity_test.rs"]
 pub(crate) mod registry_parity_tests;
+
+#[cfg(test)]
+mod mcp_bind_tests {
+    use super::ensure_mcp_password;
+    use crate::domain::McpHttpConfig;
+
+    #[test]
+    fn exposed_mcp_requires_a_password_while_loopback_does_not() {
+        let loopback = McpHttpConfig::default();
+        assert!(ensure_mcp_password("127.0.0.1", &loopback, None).is_ok());
+
+        let remote = McpHttpConfig {
+            allow_remote: true,
+            ..McpHttpConfig::default()
+        };
+        assert!(ensure_mcp_password("127.0.0.1", &remote, None).is_err());
+        assert!(ensure_mcp_password("0.0.0.0", &loopback, None).is_err());
+        assert!(ensure_mcp_password("0.0.0.0", &remote, None).is_err());
+        // 空白口令等同没有。
+        assert!(ensure_mcp_password("0.0.0.0", &remote, Some("  ")).is_err());
+        assert!(ensure_mcp_password("0.0.0.0", &remote, Some("secret")).is_ok());
+    }
+}

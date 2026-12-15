@@ -154,6 +154,9 @@ pub struct McpDaemonHandle {
     /// daemon 的日志环形缓冲。**刻意放在状态锁之外**：读日志不必抢那把锁，不会被「监管者正忙」
     /// 挡住；缓冲自己的互斥量只护住那几百行字符串，临界区是微秒级。
     logs: Arc<LogBuffer>,
+    /// 启动路径的串行锁：探测、选端口、spawn、写 `mcp.port` 必须一次只跑一个，
+    /// 否则两个并发 `start` 会各起一个 daemon，后写者覆盖端口文件并留下孤儿。
+    start_lock: Arc<Mutex<()>>,
 }
 
 impl Default for McpDaemonHandle {
@@ -171,6 +174,7 @@ impl McpDaemonHandle {
             pool: None,
             password: None,
             logs: Arc::new(LogBuffer::new()),
+            start_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -181,6 +185,7 @@ impl McpDaemonHandle {
             pool: Some(pool),
             password,
             logs: Arc::new(LogBuffer::new()),
+            start_lock: Arc::new(Mutex::new(())),
         }
     }
 
@@ -225,15 +230,16 @@ impl McpDaemonHandle {
     ///   3. 在此启动 stderr 转发器，并返回 `(state, pid)`，由*调用方*据此建自己的
     ///      退出监视器。该任务活得比本函数久，直到子进程死亡为止更新状态。
     async fn ensure_started_with(&self, data_dir: &str) -> Result<Started, crate::error::AppError> {
+        // 整段启动路径串行化：探测、选端口、spawn、端口登记之间原本会释放状态锁，
+        // 两个并发 start 因此可能各自起一个 daemon。拿住这把跨 await 的启动锁后，
+        // 后到者会看到前者已写好的 daemon 并走收养路径，不会派生孤儿或覆盖 mcp.port。
+        let _startup_guard = self.start_lock.lock().await;
+
         // 一次解析、提前取好：它同时喂给子进程命令行、端口记录里的配置指纹与
         // 「能不能收养」的判断，三者必须是同一份配置——记录若声称 `127.0.0.1` 而
         // daemon 实际绑在 `0.0.0.0`，`requires_restart` 会在每次保存时都回答
         // 「需要重启」。
         let http_config = self.http_config();
-        // 鉴权来源也进指纹：监听配置相同但口令来源不同的 daemon 不能收养——否则设置页
-        // 给出的 bearer 是它不认的那一个，复制出去的客户端每次都 401。
-        let auth = crate::http_config::BearerSource::of(&http_config, self.password.as_deref());
-        let wanted_fingerprint = crate::http_config::config_fingerprint(&http_config, auth);
 
         // 远程访问必须有口令：Web 形态用 `--password`，桌面形态用持久化的远程令牌。
         // 没有口令的 `allowRemote` 会让 LAN 上任何人直接调 MCP 工具（闸不存在），故这里
@@ -257,6 +263,12 @@ impl McpDaemonHandle {
             }),
             None => None,
         };
+
+        // 鉴权来源与实际凭据摘要都进指纹：监听配置相同但口令/token 被轮换时，旧 daemon
+        // 不能收养——否则它仍认旧凭据、不认新凭据。
+        let auth = crate::http_config::BearerSource::of(&http_config, self.password.as_deref());
+        let wanted_fingerprint =
+            crate::http_config::config_fingerprint(&http_config, auth, bearer.as_deref());
 
         // ----- 复用路径 ------------------------------------------------
         if let Some(entry) = port_registry::read_entry() {

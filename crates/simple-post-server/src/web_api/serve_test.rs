@@ -3,7 +3,7 @@
 //! `serve.rs` 的同级 `#[path]` 模块（以 `mod tests` 挂载）。断言的对象是源码
 //! 形状：`serve-web` 启动时必须走「配置一致就复用」的那条路径。
 
-use super::normalize_password;
+use super::{normalize_password, validate_bind_auth};
 
 #[test]
 fn serve_web_reuses_a_running_daemon_instead_of_restarting_it() {
@@ -32,4 +32,15 @@ fn normalize_password_treats_blank_as_absent() {
         normalize_password(Some("s3cret".to_string())),
         Some("s3cret".to_string())
     );
+}
+
+#[test]
+fn non_loopback_serve_web_without_a_password_refuses_to_start() {
+    let exposed: std::net::SocketAddr = "0.0.0.0:4173".parse().expect("addr");
+    assert!(validate_bind_auth(exposed, None).is_err());
+    assert!(validate_bind_auth(exposed, Some("   ")).is_err());
+    assert!(validate_bind_auth(exposed, Some("s3cret")).is_ok());
+
+    let local: std::net::SocketAddr = "127.0.0.1:4173".parse().expect("addr");
+    assert!(validate_bind_auth(local, None).is_ok());
 }

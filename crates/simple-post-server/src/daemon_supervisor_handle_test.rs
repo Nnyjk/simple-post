@@ -126,3 +126,18 @@ fn crashed_with_no_exit_code_uses_null() {
     let obj = v.as_object().unwrap();
     assert!(obj["crashed"]["exit_code"].is_null());
 }
+
+#[tokio::test]
+async fn clones_share_the_startup_lock() {
+    // 并发 start 的串行化靠「所有 clone 共用同一把 start_lock」；若克隆各自新建
+    // 一把锁，两个并发启动仍会各起一个 daemon，后写者覆盖 mcp.port。
+    let a = McpDaemonHandle::new();
+    let b = a.clone();
+    let guard = a.start_lock.lock().await;
+    assert!(
+        b.start_lock.try_lock().is_err(),
+        "cloned handle must share the same startup lock"
+    );
+    drop(guard);
+    assert!(b.start_lock.try_lock().is_ok());
+}
