@@ -19,7 +19,7 @@ pub struct HttpErrorResponse {
 }
 
 impl HttpErrorResponse {
-    fn new(status: StatusCode, code: &str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(status: StatusCode, code: &str, message: impl Into<String>) -> Self {
         Self {
             status,
             body: Json(json!({ "code": code, "message": message.into() })),

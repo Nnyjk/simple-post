@@ -15,7 +15,7 @@ use std::sync::Arc;
 use axum::{
     extract::{multipart::Field, Multipart, State},
     http::StatusCode,
-    response::{IntoResponse, Response},
+    response::Response,
     Json,
 };
 use tokio::sync::mpsc;
@@ -27,7 +27,7 @@ use super::nodes::{scripted_input, send_progress_response};
 use super::stream::{sink_into, sse_response, stream_input, DOWNLINK_CAPACITY};
 use crate::dto::SendOutcomeDto;
 use crate::web_api::dto::{HttpSendBody, HttpStreamBody};
-use crate::web_api::error::map_app_error;
+use crate::web_api::error::{map_app_error, HttpErrorResponse};
 use crate::web_api::WebState;
 
 /// 信封与文件字节之间的有界队列。反压要一路传回浏览器：队列满时 pump 停止从 socket 读，
@@ -55,14 +55,14 @@ const UPLOAD_REQUEST_FIELD_LIMIT_BYTES: usize = 64 * 1024;
 pub(crate) async fn http_send_upload(
     State(s): State<Arc<WebState>>,
     multipart: Multipart,
-) -> Result<Json<SendOutcomeDto>, Response> {
+) -> Result<Json<SendOutcomeDto>, HttpErrorResponse> {
     let (raw, uploads) = split_request(multipart).await?;
-    let body: HttpSendBody = parse_envelope(&raw).map_err(|e| map_app_error(e).into_response())?;
+    let body: HttpSendBody = parse_envelope(&raw).map_err(map_app_error)?;
     let mut input = scripted_input(body);
     input.uploads = Some(uploads);
     let outcome = crate::script::send_with_scripts(&s.pool, input)
         .await
-        .map_err(|e| map_app_error(e).into_response())?;
+        .map_err(map_app_error)?;
     Ok(Json(SendOutcomeDto::from(outcome)))
 }
 
@@ -70,24 +70,26 @@ pub(crate) async fn http_send_upload(
 pub(crate) async fn http_send_upload_progress(
     State(s): State<Arc<WebState>>,
     multipart: Multipart,
-) -> Result<Response, Response> {
+) -> Result<Response, HttpErrorResponse> {
     let (raw, uploads) = split_request(multipart).await?;
-    let body: HttpSendBody = parse_envelope(&raw).map_err(|e| map_app_error(e).into_response())?;
+    let body: HttpSendBody = parse_envelope(&raw).map_err(map_app_error)?;
     let mut input = scripted_input(body);
     input.uploads = Some(uploads);
     Ok(send_progress_response(s, input))
 }
 
 /// `POST /api/http/stream-upload`：同 `/api/http/stream`，文件字节从分片里来。
-pub(crate) async fn http_stream_upload(multipart: Multipart) -> Result<Response, Response> {
+pub(crate) async fn http_stream_upload(
+    multipart: Multipart,
+) -> Result<Response, HttpErrorResponse> {
     let (raw, uploads) = split_request(multipart).await?;
-    let body: HttpStreamBody =
-        parse_envelope(&raw).map_err(|e| map_app_error(e).into_response())?;
+    let body: HttpStreamBody = parse_envelope(&raw).map_err(map_app_error)?;
     if body.stream_id.trim().is_empty() {
-        return Err(map_app_error(simple_post_core::error::AppError::Validation(
-            "streamId 不能为空：取消这条流时要用它".into(),
-        ))
-        .into_response());
+        return Err(map_app_error(
+            simple_post_core::error::AppError::Validation(
+                "streamId 不能为空：取消这条流时要用它".into(),
+            ),
+        ));
     }
 
     let id = body.stream_id;
@@ -99,7 +101,7 @@ pub(crate) async fn http_stream_upload(multipart: Multipart) -> Result<Response,
         sink_into(tx, cancel_id),
         Some(uploads),
     )
-    .map_err(|e| map_app_error(e).into_response())?;
+    .map_err(map_app_error)?;
     Ok(sse_response(rx))
 }
 
@@ -118,25 +120,25 @@ fn parse_envelope<T: serde::de::DeserializeOwned>(
 /// 两个阶段不能并行：pump 要独占 `Multipart`（`Field` 借它），故信封必须先整段读完。
 /// 信封是原始 JSON、不含文件字节，但依然逐块累加并受
 /// [`UPLOAD_REQUEST_FIELD_LIMIT_BYTES`] 约束：超限立即返回 413，不把整个字段读进内存。
-async fn split_request(mut multipart: Multipart) -> Result<(String, UploadReceiver), Response> {
+async fn split_request(
+    mut multipart: Multipart,
+) -> Result<(String, UploadReceiver), HttpErrorResponse> {
     let first = multipart
         .next_field()
         .await
-        .map_err(|e| map_app_error(bad_multipart(e)).into_response())?
+        .map_err(|e| map_app_error(bad_multipart(e)))?
         .ok_or_else(|| {
             map_app_error(simple_post_core::error::AppError::Validation(
                 "请求体是一个空的 multipart：第一个分片必须是 `request`".into(),
             ))
-            .into_response()
         })?;
     if first.name() != Some("request") {
-        return Err(
-            map_app_error(simple_post_core::error::AppError::Validation(format!(
+        return Err(map_app_error(
+            simple_post_core::error::AppError::Validation(format!(
                 "第一个分片必须叫 `request`，收到的是 {:?}",
                 first.name()
-            )))
-            .into_response(),
-        );
+            )),
+        ));
     }
     let raw = read_request_field(first).await?;
 
@@ -145,12 +147,12 @@ async fn split_request(mut multipart: Multipart) -> Result<(String, UploadReceiv
     Ok((raw, rx))
 }
 
-async fn read_request_field(mut field: Field<'_>) -> Result<String, Response> {
+async fn read_request_field(mut field: Field<'_>) -> Result<String, HttpErrorResponse> {
     let mut buf = Vec::new();
     while let Some(chunk) = field
         .chunk()
         .await
-        .map_err(|e| map_app_error(bad_multipart(e)).into_response())?
+        .map_err(|e| map_app_error(bad_multipart(e)))?
     {
         if buf.len().saturating_add(chunk.len()) > UPLOAD_REQUEST_FIELD_LIMIT_BYTES {
             return Err(request_too_large_response());
@@ -161,22 +163,18 @@ async fn read_request_field(mut field: Field<'_>) -> Result<String, Response> {
         map_app_error(simple_post_core::error::AppError::Validation(
             "`request` 分片不是合法的 UTF-8".into(),
         ))
-        .into_response()
     })
 }
 
-fn request_too_large_response() -> Response {
-    (
+fn request_too_large_response() -> HttpErrorResponse {
+    HttpErrorResponse::new(
         StatusCode::PAYLOAD_TOO_LARGE,
-        Json(serde_json::json!({
-            "code": "payload_too_large",
-            "message": format!(
-                "`request` 分片超过上限 {} 字节",
-                UPLOAD_REQUEST_FIELD_LIMIT_BYTES
-            ),
-        })),
+        "payload_too_large",
+        format!(
+            "`request` 分片超过上限 {} 字节",
+            UPLOAD_REQUEST_FIELD_LIMIT_BYTES
+        ),
     )
-        .into_response()
 }
 
 fn bad_multipart(e: axum::extract::multipart::MultipartError) -> simple_post_core::error::AppError {
