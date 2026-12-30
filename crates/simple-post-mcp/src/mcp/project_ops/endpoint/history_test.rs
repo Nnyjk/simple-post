@@ -87,18 +87,21 @@ fn the_tool_is_registered_with_a_capability_row() {
     );
 }
 
-/// 只读档位下这个工具也要看得见：它是 agent 读接口信息的那条路，而默认档位就是只读。
+/// 只读档位下这个工具仍可被 api_search 发现、被 api_call 调用：它是读接口历史的路径。
 #[tokio::test]
 async fn the_tool_is_visible_under_the_read_only_policy() {
     let (st, _endpoint_id) = fixture();
-    let names: Vec<String> = crate::mcp::tool_descriptors(&st)
-        .await
-        .iter()
-        .map(|d| d.name.clone())
-        .collect();
+    simple_post_core::db::with_conn(&st.pool, |c| {
+        simple_post_core::db::preferences::set_mcp_policy(
+            c,
+            simple_post_core::permissions::CapabilityPolicy::ReadOnly,
+        )
+    })
+    .unwrap();
+    let names = crate::mcp::allowed_operation_names(&st).await;
     assert!(
         names.iter().any(|n| n == "endpoint_history"),
-        "只读档位的工具清单里没有 endpoint_history: {names:?}"
+        "只读档位放行的底层工具里没有 endpoint_history: {names:?}"
     );
 }
 

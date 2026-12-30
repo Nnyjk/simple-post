@@ -7,7 +7,7 @@
 
 ## 一句话结论
 
-Simple Post 是 **Windows 优先、本地优先的桌面 API 调试工具**（Postman 类），差异化在于**内置 MCP Server**：Claude Desktop / Cursor / Cline 等外部 AI 客户端可以直接读、搜、发、改这里的接口定义。整套业务逻辑只有一份 Rust 核心，交付成三种形态：桌面 app、无头 `serve-web`（REST + SPA）、`simple-post-mcp` 桥。
+Simple Post 是 **Windows 优先、本地优先的桌面 API 调试工具**（Postman 类），差异化在于**内置 MCP Server**：Claude Code 等外部 AI 客户端经 Streamable HTTP 直接读、搜、发、改这里的接口定义。整套业务逻辑只有一份 Rust 核心，交付成桌面 app 与无头 `serve-web`（REST + SPA）两种宿主形态，外加独立监听的 MCP 守护进程。
 
 ## 三种交付形态与入口
 
@@ -16,10 +16,9 @@ Simple Post 是 **Windows 优先、本地优先的桌面 API 调试工具**（Po
 | 桌面 GUI | `src-tauri/src/main.rs`（无子命令）→ `simple_post_lib::run()`（`src-tauri/src/lib.rs`） | `npm run tauri:dev` / 安装包 | 链接 `tauri` 与 webview；`commands/` 是 IPC 面 |
 | 无头 Web（桌面二进制） | `src-tauri/src/main.rs` 的 `serve-web` 分支 → `simple_post_server::cli::serve_web` | `simple-post serve-web --bind 0.0.0.0 --port 4173` | 与容器同一套实现，只是宿主不同 |
 | 无头 Web（容器） | `crates/simple-post-server/src/main.rs` | `simple-post-server serve-web ...` | **不链接 Tauri**，故镜像里没有 GTK/WebKit；这是 Docker 的命令 |
-| MCP daemon | `simple-post mcp` / `simple-post-server mcp` → `simple_post_mcp::mcp` + `server::mcp_router` | 由 supervisor 作为子进程拉起，或手工起 | 监听**自己的**端口（`mcp.http_config`），主端口不提供 `/mcp` |
-| MCP stdio 桥 | `crates/simple-post-mcp/src/main.rs` | `simple-post-mcp --url=… --password=…` | 只以编译产物分发（`cargo install --path crates/simple-post-mcp`）；不给 `--url` 时从 `mcp.port` 发现端口 |
+| MCP daemon | `simple-post mcp` / `simple-post-server mcp` → `simple_post_mcp::mcp` + `daemon_http` | 由 supervisor 作为子进程拉起，或手工起 | 监听**自己的**端口（`mcp.http_config`，默认固定 4174），只讲 Streamable HTTP，主端口不提供 `/mcp` |
 
-`src-tauri/src/main.rs` 的 clap 只有四个分支：默认 GUI、`mcp`、`mcp-proxy`、`serve-web`。`mcp-proxy` **故意拒绝运行**（退出码 2），把用户指向独立的 `simple-post-mcp` 二进制——主二进制里不重复一份 stdio 桥。
+`src-tauri/src/main.rs` 的 clap 只有三个分支：默认 GUI、`mcp`、`serve-web`。MCP 客户端直接连接守护进程的 `http://127.0.0.1:<port>/mcp`（Streamable HTTP），不经过本地桥进程，也不存在 `simple-post-mcp` 二进制。
 
 ## 技术栈
 
@@ -41,7 +40,7 @@ Simple Post 是 **Windows 优先、本地优先的桌面 API 调试工具**（Po
 | `crates/simple-post-core/` | 领域层：`domain`、`db/`、`http_executor`、`script/`、`dynamic/`、`oauth2/`、`tls`、`url`、`spec`。无 Tauri、无 axum |
 | `crates/simple-post-server/` | 无头宿主：`web_api/`（REST+SPA）、`daemon_supervisor`、`port_registry`、`auth`、`dto`、`http_config`，以及四个共享编排层 `project_api` / `interchange_api` / `spec_api` / `dynamic_api` |
 | `crates/simple-post-interchange/` | 导入导出转换层：外来格式 ↔ IR ↔ `domain`。只有 server crate 依赖它 |
-| `crates/simple-post-mcp/` | 48 个 MCP 工具、JSON-RPC 派发、daemon router、stdio 桥、`variable_fill` 解析器 |
+| `crates/simple-post-mcp/` | 48 个 MCP 工具、JSON-RPC 派发、Streamable HTTP daemon router、`variable_fill` 解析器 |
 | `fixtures/` | 10 份跨语言样本（见 08 篇），每份同时被 Rust 与 TS 的实现读取 |
 | `scripts/` | 开发/测试/构建脚本：`dev-split.mjs`、`run-tests.mjs`、各集成测试、`e2e/preflight.mjs` |
 | `docs/` | 仅 `screenshots/`（产品截图）+ 本目录 `notes/` |

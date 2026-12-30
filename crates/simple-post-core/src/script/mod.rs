@@ -10,8 +10,8 @@
 //!
 //! * **不得 panic。** release profile 是 `panic = "abort"`，脚本路径上任何 panic 都会直接
 //!   终止进程，而宿主（MCP 守护进程）正替别人握着连接。
-//! * **不得写 stdout。** `simple-post-mcp` 的 stdout 只允许 JSON-RPC 帧，而本模块被它
-//!   链接。`console.log` 走内存里的日志数组。
+//! * **不得写 stdout。** 本模块被 MCP 守护进程链接，守护进程 stdout 不得混入脚本输出。
+//!   `console.log` 走内存里的日志数组。
 //! * **不得在 tokio worker 上直接 eval。** 引擎是同步 CPU 密集的，整条链要在一个
 //!   `spawn_blocking` 闭包里跑完（见 [`send::send_with_scripts`]）。
 //!

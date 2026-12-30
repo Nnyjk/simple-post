@@ -34,7 +34,7 @@
 - `crates/simple-post-core/src/db/mod.rs` facade + `db/{pool,migrations,schema}.rs` + `schema.sql` — the connection pool, the transactions, the versioned migrations; no seed data
 - `crates/simple-post-core/src/db/nodes.rs` facade + `db/nodes/` — the resource tree: the reads (`get` / `list_all` / `list_by_root` / `list_by_root_and_type` / `list_children` / `module_id_of` / `root_id_of` / `search` / `search_paths` / `subtree_ids` / `type_of`) in `read.rs`, create/update/delete/duplicate/reparent in `write.rs`, `move_many` (reparents + re-derives `root_id` across the subtree) and `move_to_root` (cross-project) in `tree.rs`, placement validation in `placement.rs`, node-level Header/auth defaults (`get_defaults` / `list_defaults_by_root` / `set_defaults`) in `defaults.rs`
 - `crates/simple-post-core/src/domain.rs` facade + `domain/` + `error.rs` — canonical types + wire errors
-- `crates/simple-post-mcp/src/mcp/mod.rs` — the facade over the 48-tool registry (`registry.rs`), the wire shapes (`protocol.rs`), the dispatcher (`dispatch.rs`) and the permission gate (`permissions.rs`); `REQUIRED_CAPABILITY` is re-exported from here
+- `crates/simple-post-mcp/src/mcp/mod.rs` — the facade over the registry (`registry.rs`: 48 underlying tools plus the 2 gateway tools in `meta.rs`), the wire shapes (`protocol.rs`), the dispatcher (`dispatch.rs`) and the permission gate (`permissions.rs`); `REQUIRED_CAPABILITY` is re-exported from here
 - `Cargo.toml` — workspace root (members, shared deps, release profile)
 - `src-tauri/tauri.conf.json` — window, NSIS bundle, build hooks, CSP (intentionally `null`)
 - `src-tauri/app-icon.svg` — the **only** source of app-icon artwork; `npm run icons` runs `tauri icon` over it to regenerate all of `src-tauri/icons/`

@@ -25,7 +25,7 @@ import type { McpHttpConfig } from '@/types/domain';
 function draft(overrides: Partial<McpHttpConfigDraft> = {}): McpHttpConfigDraft {
   return {
     host: '127.0.0.1',
-    port: '0',
+    port: '4174',
     path: '/mcp',
     allowRemote: false,
     allowedHosts: '',
@@ -37,9 +37,9 @@ function draft(overrides: Partial<McpHttpConfigDraft> = {}): McpHttpConfigDraft 
 const SAVED: McpHttpConfig = DEFAULT_MCP_HTTP_CONFIG;
 
 describe('defaults', () => {
-  it('binds loopback, lets the OS pick the port, and stays closed', () => {
+  it('binds loopback on the default fixed port and stays closed to remote access', () => {
     assert.equal(DEFAULT_MCP_HTTP_CONFIG.host, '127.0.0.1');
-    assert.equal(DEFAULT_MCP_HTTP_CONFIG.port, 0);
+    assert.equal(DEFAULT_MCP_HTTP_CONFIG.port, 4174);
     assert.equal(DEFAULT_MCP_HTTP_CONFIG.path, '/mcp');
     assert.equal(DEFAULT_MCP_HTTP_CONFIG.allowRemote, false);
   });

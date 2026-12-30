@@ -7,8 +7,7 @@ use clap::{Parser, Subcommand};
 ///
 /// Subcommands:
 ///   - (no subcommand) → launch the Tauri GUI
-///   - `mcp`           → run as MCP daemon (HTTP transport by default)
-///   - `mcp-proxy`     → run as stdio↔HTTP proxy (separate binary; refused)
+///   - `mcp`           → run as Streamable HTTP MCP daemon
 ///   - `serve-web`     → run the browser-facing REST + SPA host on a
 ///     LAN-reachable port (the data lives on this host; the browser
 ///     only sees the HTTP surface).
@@ -25,17 +24,14 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Cmd {
-    /// Run as MCP daemon (HTTP transport by default).
+    /// Run as Streamable HTTP MCP daemon.
     #[command(name = "mcp")]
     Mcp {
-        /// Transport: `http` (default) or `stdio`. `stdio` here routes
-        /// through the same HTTP server; use the separate
-        /// `simple-post-mcp` binary for real stdio mode.
-        #[arg(long, default_value = "http")]
-        transport: String,
-
-        /// Port for HTTP transport. `0` means OS-assigned.
-        #[arg(long, default_value_t = 0)]
+        /// Port for Streamable HTTP transport. Defaults to 4174; `0` means OS-assigned.
+        #[arg(
+            long,
+            default_value_t = simple_post_core::domain::DEFAULT_MCP_PORT
+        )]
         port: u16,
 
         /// Bind address. Use `0.0.0.0` to expose on the LAN.
@@ -76,13 +72,6 @@ enum Cmd {
         #[arg(long)]
         allowed_origins: Option<String>,
     },
-
-    /// Run as stdio→HTTP proxy. This is a separate binary
-    /// (`simple-post-mcp`); the main binary prints an error and exits.
-    /// Use the dedicated binary directly, or point the client at the
-    /// daemon over HTTP (no local install needed on the client machine).
-    #[command(name = "mcp-proxy")]
-    McpProxy,
 
     /// Run the browser-facing web server (REST + SPA). The browser
     /// never spawns an MCP daemon in this shape — all tool calls are
@@ -147,7 +136,6 @@ fn main() {
     let cli = Cli::parse();
     match cli.cmd {
         Some(Cmd::Mcp {
-            transport,
             port,
             bind,
             path,
@@ -155,7 +143,6 @@ fn main() {
             allowed_hosts,
             allowed_origins,
         }) => simple_post_lib::cli::run_mcp(simple_post_lib::cli::McpOptions {
-            transport,
             port,
             bind,
             path,
@@ -163,9 +150,6 @@ fn main() {
             allowed_hosts,
             allowed_origins,
         }),
-
-        // mcp-proxy 是独立二进制，此处拒绝启动。
-        Some(Cmd::McpProxy) => simple_post_lib::run_mcp_proxy(),
 
         // 面向浏览器的 web 宿主：起一个小 tokio runtime、解析 bind 地址，转发给 lib 入口。
         Some(Cmd::ServeWeb {
@@ -204,7 +188,6 @@ mod tests {
     const SUPERVISOR_ARGV: &[&str] = &[
         "simple-post",
         "mcp",
-        "--transport=http",
         "--port=43123",
         "--bind=127.0.0.1",
         "--path=/mcp",

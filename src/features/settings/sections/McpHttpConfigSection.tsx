@@ -189,9 +189,9 @@ export function McpHttpConfigSection() {
           </Field>
         </div>
         <p className="text-micro text-faint">
-          MCP 的端点只有一处：后台守护进程自己的监听端口，主端口不再提供 MCP。端口写 0 时由
-          系统分配，客户端配置里的地址会随重启变化；写一个具体端口时，守护进程就监听那个
-          端口，地址固定不变。监听地址写 127.0.0.1 时只有本机能连；写 0.0.0.0 时局域网里的
+          MCP 的端点只有一处：后台守护进程自己的监听端口，主端口不再提供 MCP。默认固定 4174
+          端口，客户端配置里的地址跨重启不变；端口写 0 时改由系统分配，地址会随重启 变化。监听地址写
+          127.0.0.1 时只有本机能连；写 0.0.0.0 时局域网里的
           其他机器也能连，那种情况要开「允许远程访问」并把 Host 与 Origin 白名单填上。
         </p>
         <div className="rounded-md border border-border/60 bg-muted/30 px-2.5 py-2">

@@ -12,7 +12,7 @@
 2. **线上 DTO 不属于 Tauri。** `McpStatusDto`、`CreateEndpointDetailOpts`、`RestartResult` 这些住在 `simple_post_server::dto`，`http_config.rs` 放着两者共用的读写助手。REST 路由直接用这些类型：`web_api/routes/mcp.rs` 写的就是 `crate::dto::McpStatusDto` 与 `crate::dto::RestartResult`，不抄第二份形状。`src-tauri/src/commands/dto.rs` 是 `pub use` 的兼容面，不是定义处 —— DTO 再落回那里，server 就又和 `tauri::State` 绑上了。
 3. **桌面上的 `simple-post serve-web` 照常能用**，它转发到同一份实现，故 `npm run dev:split` 与文档里的局域网用法不会退化。只有一份实现，不是两份。
 
-**CLI 模式**（`src-tauri/src/main.rs`，clap）：默认 → Tauri GUI；`mcp` → 内置 MCP 守护进程；`mcp-proxy` → 拒绝运行并指向独立的 `simple-post-mcp` 二进制（退出码 2）；`serve-web` → 无头 REST + 静态 SPA。
+**CLI 模式**（`src-tauri/src/main.rs`，clap）：默认 → Tauri GUI；`mcp` → 内置 Streamable HTTP MCP 守护进程（无 `--transport` 参数，默认端口 `4174`）；`serve-web` → 无头 REST + 静态 SPA。
 
 **CRUD 链路** —— 组件 → Zustand slice（乐观更新）→ `invokeCmd()`（`src/lib/tauri-commands.ts`）→ Tauri IPC **或** `fetch('<base>/api/…')` → `src-tauri/src/commands/`（桌面）/ `crates/simple-post-server/src/web_api/`（浏览器）→ `simple_post_core::db` → `store.db`（WAL）。
 

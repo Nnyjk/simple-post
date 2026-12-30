@@ -57,7 +57,7 @@ pub struct RouteSpec {
 //   POST /api/mcp/restart              - 重启 daemon
 //   GET  /api/mcp/capability           - 能力策略
 //   PUT  /api/mcp/capability           - 写 MCP 能力策略配置
-//   GET  /api/mcp/capability/tools     - 当前策略下可见的工具名
+//   GET  /api/mcp/capability/tools     - 当前策略放行的底层工具名
 //   GET  /api/mcp/http-config          - daemon 的绑定地址、挂载路径与白名单
 //   PUT  /api/mcp/http-config          - 写 daemon 监听与白名单配置
 //   GET  /api/preferences              - 偏好表的原始读写

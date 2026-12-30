@@ -96,7 +96,7 @@ pub(crate) async fn mcp_http_config_put(
 // 镜像 `commands/` 中 Tauri 命令的三个 REST 端点：
 //   GET  /api/mcp/capability       —— 读当前策略
 //   PUT  /api/mcp/capability       —— 设置策略（body: { policy: "..." }）
-//   GET  /api/mcp/capability/tools —— 列出当前策略下可见的工具
+//   GET  /api/mcp/capability/tools —— 列出当前策略放行的底层工具
 
 #[derive(Debug, Serialize)]
 pub(crate) struct CapabilityResponse {
@@ -142,8 +142,8 @@ pub(crate) async fn mcp_capability_put(
     Ok(Json(CapabilityResponse { policy: parsed }))
 }
 
-/// `GET /api/mcp/capability/tools` —— 列出当前策略下可见的工具。复用 JSON-RPC
-/// `tools/list` 路径所用的同一个 `mcp::tool_descriptors` 过滤，故输出完全一致。
+/// `GET /api/mcp/capability/tools` —— 列出当前策略放行的底层工具名（供设置页计数与核对）。
+/// JSON-RPC `tools/list` 只返回两个网关工具；底层工具的放行口径与 `api_search` 一致。
 pub(crate) async fn mcp_capability_list_tools(
     State(s): State<Arc<WebState>>,
 ) -> Result<Json<Vec<String>>, HttpErrorResponse> {
@@ -152,13 +152,7 @@ pub(crate) async fn mcp_capability_list_tools(
         pool,
         started_at: std::time::Instant::now(),
     };
-    Ok(Json(
-        crate::mcp::tool_descriptors(&state)
-            .await
-            .into_iter()
-            .map(|t| t.name)
-            .collect(),
-    ))
+    Ok(Json(crate::mcp::allowed_operation_names(&state).await))
 }
 
 /// `POST /api/mcp/stop` —— 手动 OFF 开关。

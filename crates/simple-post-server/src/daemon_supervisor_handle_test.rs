@@ -7,12 +7,11 @@ use super::*;
 use crate::domain::McpHttpConfig;
 
 #[test]
-fn daemon_cli_args_use_real_http_transport_flag() {
+fn daemon_cli_args_match_mcp_subcommand_flags() {
     assert_eq!(
         daemon_cli_args(43123, &McpHttpConfig::default()),
         vec![
             "mcp",
-            "--transport=http",
             "--port=43123",
             "--bind=127.0.0.1",
             "--path=/mcp",

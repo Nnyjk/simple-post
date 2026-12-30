@@ -188,7 +188,7 @@ fn mcp_http_config_defaults_when_missing() {
     let c = db::with_conn(&pool, mcp_http_config).unwrap();
     assert_eq!(c, crate::domain::McpHttpConfig::default());
     assert_eq!(c.host, "127.0.0.1");
-    assert_eq!(c.port, 0);
+    assert_eq!(c.port, crate::domain::DEFAULT_MCP_PORT);
     assert_eq!(c.path, "/mcp");
     assert!(
         !c.allow_remote,
@@ -257,7 +257,7 @@ fn mcp_http_config_missing_fields_fall_back_to_defaults() {
     let back = db::with_conn(&pool, mcp_http_config).unwrap();
     assert_eq!(back.host, "0.0.0.0");
     assert!(back.allow_remote);
-    assert_eq!(back.port, 0);
+    assert_eq!(back.port, crate::domain::DEFAULT_MCP_PORT);
     assert_eq!(back.path, "/mcp");
     assert!(back.allowed_hosts.is_empty());
 }

@@ -74,17 +74,13 @@ pub mod win_spawn;
 // `spec` 也在其中：一份接口规格的线格式与落库编排在 core，两个宿主都认它。
 pub use simple_post_core::{db, domain, error, http_executor, oauth2, permissions, script, spec};
 
-// `mcp-proxy` 的入口住在 `cli` 模块里（与另两个子命令同处），再导出一次保持
-// `simple_post_server::run_mcp_proxy` 这个调用点不变。
-pub use cli::run_mcp_proxy;
-
 // 转换层本身也再导出一次：旧的调用点写 `crate::interchange::…` 时仍能解析到
 // `simple_post_interchange`。本仓库内的调用点目前都写 `simple_post_interchange::…`。
 pub use simple_post_interchange as interchange;
 
-// 再导出独立 `simple-post-mcp` crate 的 MCP 模块。之所以也再导出 `daemon_http`，
-// 是因为 `mcp_router::build_mcp_router` 需要它把监听配置（挂载路径 + Host/Origin
-// 白名单）交给 router，而 `mcp::serve_http` 没有这些参数。
+// 再导出 `simple-post-mcp` crate 的 MCP 模块。之所以也再导出 `daemon_http`，
+// 是因为 `mcp_router::build_mcp_router` 用它把监听配置（挂载路径 + Host/Origin
+// 白名单）交给 router。
 pub use simple_post_mcp::{daemon_http, mcp};
 
 /// daemon 的监听地址/配置是否要求口令。`bind` 或配置里的 `host` 任一不是回环，或
@@ -99,8 +95,8 @@ fn ensure_mcp_password(
     crate::auth::ensure_password_for_exposure(bind_is_loopback, config.allow_remote, password)
 }
 
-/// CLI 子命令 `mcp` 的入口。负责数据目录解析、DB 初始化、axum serve、端口记录写入，
-/// 以及 SIGINT/SIGTERM 关闭。
+/// CLI 子命令 `mcp` 的入口。负责数据目录解析、DB 初始化、Streamable HTTP serve、
+/// 端口记录写入，以及 SIGINT/SIGTERM 关闭。
 ///
 /// `http_config` 存放 router 需要的、超出 `bind` / `port` 之外的监听设置：挂载路径与
 /// Host/Origin 白名单。supervisor 从 `mcp.http_config` 偏好填它（见 `daemon_cli_args`）；
@@ -110,24 +106,12 @@ fn ensure_mcp_password(
 /// 用同一道 bearer 闸；口令经环境变量 `SIMPLE_POST_WEB_PASSWORD` 传给它（见 `cli::run_mcp`），
 /// 不进命令行——命令行在 Linux 上对所有用户可读。
 pub fn run_mcp(
-    transport: String,
     port: u16,
     bind: String,
     http_config: crate::domain::McpHttpConfig,
     password: Option<String>,
 ) {
     init_tracing();
-
-    // 这个 daemon 只有 HTTP 一面：真正的 stdio 桥是独立的 `simple-post-mcp` 二进制。
-    // 开关不能删 —— 两个 supervisor 每次 spawn 都显式传 `--transport=http`；但静默接受
-    // `stdio` 会让人以为 stdin 上有个服务，故非 `http` 直接拒绝。
-    if transport != "http" {
-        eprintln!(
-            "[mcp] unsupported --transport={transport}: this daemon serves HTTP only; \
-             use the standalone `simple-post-mcp` binary for stdio"
-        );
-        std::process::exit(2);
-    }
 
     // 手工跑的 daemon 也可能被指向矛盾的配置（`--bind=0.0.0.0` 却不带
     // `--allow-remote`）。在此失败远好过起一个监听在网络上、却被 Host 守卫一律回
@@ -149,7 +133,7 @@ pub fn run_mcp(
     }
 
     // 与 GUI / serve-web 一样经 `paths::data_dir()` 解析：`store.db` 与 `mcp.port` 都
-    // 直接落在同一个应用目录里，桥接二进制才找得到这里写的端口。
+    // 直接落在同一个应用目录里，监管者与端口登记器读写同一份端口记录。
     let data_dir = match simple_post_core::paths::data_dir() {
         Ok(d) => d,
         Err(e) => {

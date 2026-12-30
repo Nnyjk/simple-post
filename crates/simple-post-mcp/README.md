@@ -1,15 +1,15 @@
 # simple-post-mcp
 
-Simple Post 的 MCP（Model Context Protocol）服务模块与独立 CLI 二进制，为外部 AI 客户端提供接口管理、变量解析与 HTTP 请求调用等 48 个工具。
+Simple Post 的 MCP（Model Context Protocol）服务库与 Streamable HTTP 守护进程模块：向客户端只常驻 `api_search` / `api_call` 两个网关工具，按需发现与调用 48 个底层工具（接口管理、变量解析与 HTTP 请求调用等）。本 crate 只产出库（lib），不产出独立二进制。
 
 ## 负责什么、不负责什么
 
 ### 负责什么
-- **MCP 协议实现与工具派发（`mcp`）**：定义 JSON-RPC 通信协议、工具描述符（`tool_table()`）以及 6 大类共 48 个 MCP 工具的派发（`dispatch`）。
-- **三级能力安全门禁（`capability`、`permissions`）**：实现 `read_only` / `safe_write` / `full_access` 三级能力校验。后端根据用户设置确定上限，CLI 的 `--capability` 参数只收紧不放宽。
+- **MCP 协议实现与工具派发（`mcp`）**：定义 JSON-RPC 通信协议、`tools/list` 网关描述符与底层工具描述符（`tool_table()`），以及底层工具的派发（`dispatch`）。
+- **三级能力安全门禁（`mcp::permissions`、`REQUIRED_CAPABILITY`）**：实现 `read_only` / `safe_write` / `full_access` 三级能力校验（Gate A）与逐项目权限（Gate B），全局策略存于 `preferences.mcp.policy`。
 - **变量插值与端点解析（`variable_fill`）**：解析端点覆盖参数、合并环境变量与基础地址（`resolve_endpoint`）、处理认证信息并拼接查询参数。
 - **响应解析与比对（`response_parse`）**：解析 HTTP 响应载荷、执行 JSONPath 提取及响应差异比对。
-- **传输适配与独立运行（`main.rs`、`stdio_loop.rs`、`daemon_http.rs`）**：支持标准输入输出流桥接（stdio 模式，与守护进程通信）或独立 HTTP 监听模式（`--transport=http`）。
+- **Streamable HTTP 服务端（`daemon_http.rs`）**：提供无状态 Streamable HTTP axum 路由与 JSON-RPC 分发（`/mcp` 与 `/mcp/` 双路径）。
 
 ### 不负责什么
 - 不负责后台守护进程的启动、保活、健康探测或重启（由 `simple-post-server::daemon_supervisor` 负责；守护进程端口发现与指纹协商机制详见 [crates/simple-post-server/README.md](../simple-post-server/README.md)）。
@@ -23,13 +23,8 @@ crates/simple-post-mcp/
 ├── Cargo.toml
 ├── README.md
 └── src/
-    ├── lib.rs                 # 重新导出 `pub mod mcp` 与独立运行模块
-    ├── main.rs                # clap 命令行入口：stdio 循环或 --transport=http
-    ├── error.rs               # ClientError 错误类型与 http_status_to_rpc_code 映射（HTTP 401 → -32001）
-    ├── http_client.rs         # 封装支持可选 Bearer 认证的 reqwest::Client
-    ├── stdio_loop.rs          # 行式 JSON-RPC ↔ HTTP 桥接循环
-    ├── capability.rs          # --capability 本地工具过滤校验
-    ├── daemon_http.rs         # 守护进程 axum HTTP 监听器
+    ├── lib.rs                 # 导出 mcp / daemon_http / dynamic / spec / variable_fill 等模块
+    ├── daemon_http.rs         # 无状态 Streamable HTTP axum router 与 JSON-RPC 分发
     ├── dynamic/               # 动态变量共享操作
     │   ├── mod.rs             #   模块入口
     │   ├── ops.rs             #   三方消费端共用的动态变量操作
@@ -50,7 +45,8 @@ crates/simple-post-mcp/
     └── mcp/                   # JSON-RPC 请求分发器与具体工具实现
         ├── mod.rs             # 门面：AppState、dispatch、tool_descriptors、REQUIRED_CAPABILITY 表与 tool_fn! 宏
         ├── protocol.rs        #   JSON-RPC 协议类型定义
-        ├── registry.rs        #   tool_table() 与 REQUIRED_CAPABILITY 静态注册表
+        ├── registry.rs        #   tool_table()（48 底层 + 2 网关）与 REQUIRED_CAPABILITY 静态注册表
+        ├── meta.rs            #   网关工具 api_search（按需查目录/schema）与 api_call（转发执行）
         ├── dispatch.rs        #   JSON-RPC 方法分发与全局能力门禁
         ├── permissions.rs     #   能力层级权限判断
         ├── args.rs            #   JSON-RPC 入参解析辅助
@@ -92,7 +88,13 @@ crates/simple-post-mcp/
 ```
 
 ### 工具分类与能力档位
-`tool_table()` 注册了 6 个大类共 48 个 MCP 工具：
+`tools/list` 只返回 `api_search` 与 `api_call` 两个网关工具（合计约 1.3 KB 紧凑 JSON）：
+- `api_search`：参数 `{ query?, names?, include_schema? }`，返回 `{ tools, missing }`，只列当前全局策略放行的底层工具；`names` 或 `include_schema: true` 返回完整描述符（含 `inputSchema`），默认只返回 `{ name, description }` 索引。
+- `api_call`：参数 `{ name, arguments }`，转入同一个 `dispatch` 按底层工具名再查一次全局能力门（Gate A），底层 handler 内部的逐项目权限门（Gate B）不变；拒绝调用网关工具自身以防递归。直接 `tools/call` 调底层工具名也仍然可用。
+
+`tools/list` 恒只返回这两个网关工具，不提供全量视图。客户端经 Streamable HTTP 直连守护进程，工具过滤完全由守护进程内的全局能力门（Gate A）统一裁决，不存在桥进程与守护进程之间的版本漂移问题。
+
+底层 48 个工具仍注册在 `tool_table()`（加上 2 个网关工具共 50 条），分 6 个大类：
 - `env_ops`（7 个）：`env_list`、`env_get_default`、`env_create`、`env_update`、`env_delete`、`env_set_var`、`env_set_baseurl`
 - `project_ops`（25 个）：
   - project（5 个）：`project_list`、`project_get`、`project_create`、`project_update`、`project_delete`
@@ -105,61 +107,33 @@ crates/simple-post-mcp/
 - `response_parse`（3 个）：`api_parse_response`、`api_diff_responses`、`api_extract_jsonpath`
 - `dynamic_ops`（7 个）：`dynamic_var_list`、`dynamic_var_get`、`dynamic_var_create`、`dynamic_var_update`、`dynamic_var_delete`、`dynamic_var_resolve`、`dynamic_var_set_override`
 
-`REQUIRED_CAPABILITY` 逐工具声明它需要的能力 `Capability`（`Read` / `Create` / `Update` / `Delete` / `Send`）；未登记的工具按未分类处理，直接拒绝。用户在设置里选的档位 `read_only` / `safe_write` / `full_access`（存在 `preferences.mcp.policy`）决定可见的工具集合，`Send` 只有 `full_access` 才覆盖。本二进制的 `--capability` 只在本地再收窄一次，改不了后端策略。
-
-### 命令行参数
-```
-simple-post-mcp
-  --url=<SIMPLE_POST_WEB_URL>          (可选；默认通过 mcp.port 发现守护进程端口)
-  --password=<SIMPLE_POST_WEB_PASSWORD>   (可选，作为 Authorization: Bearer 发送)
-  --transport=stdio|http               (默认: stdio)
-  --port=<number>                       (仅用于 --transport=http，默认 4333)
-  --capability=read_only|safe_write|full_access   (默认由后端策略决定)
-  --log-level=info|debug
-```
-其中 `--url`、`--password` 和 `--capability` 分别支持环境变量 `SIMPLE_POST_WEB_URL`、`SIMPLE_POST_WEB_PASSWORD` 和 `SIMPLE_POST_MCP_CAPABILITY` 覆盖，命令行显式参数优先于环境变量。`--transport`、`--port` 与 `--log-level` 仅支持命令行传入。
+`REQUIRED_CAPABILITY` 逐工具声明它需要的能力 `Capability`（`Read` / `Create` / `Update` / `Delete` / `Send`）；未登记的工具按未分类处理，直接拒绝。用户在设置里选的档位 `read_only` / `safe_write` / `full_access`（存在 `preferences.mcp.policy`）决定 `api_search` 能发现、`api_call` 与直调能执行哪些底层工具，`Send` 只有 `full_access` 才覆盖。
 
 ## 怎么跑
 
-### 安装独立二进制
-在仓库根目录下执行：
+本 crate 不产出可执行文件，只提供 `simple_post_mcp` 库。Streamable HTTP 守护进程由 server / 桌面二进制的 `mcp` 子命令启动（也可由设置页「MCP 进程」卡片监管拉起）：
+
 ```bash
-cargo install --path crates/simple-post-mcp
+cargo run -- mcp                 # 桌面主程序：默认 127.0.0.1:4174
+cargo run -p simple-post-server -- mcp --port=4174
 ```
 
-### stdio 模式（AI 客户端启动外部进程）
-AI 客户端（如 Claude Desktop、Cursor）通过 stdio 管道接入。未传入 `--url` 时，进程自动读取 `mcp.port` 连接本地守护进程（端口发现与监管机制见 [crates/simple-post-server/README.md](../simple-post-server/README.md)）。
+`mcp` 子命令没有 `--transport` 参数；默认监听 `127.0.0.1:4174`，挂载路径 `/mcp`（同时响应 `/mcp/`）。持久化配置 `mcp.http_config` 决定端口、绑定地址、挂载路径与白名单（设置页「连接 → HTTP 服务配置」修改并重启生效）；把端口设为 `0` 才会让操作系统分配临时端口。进程存活探测与配置指纹由 `mcp.port` 记录辅助监管（见 [crates/simple-post-server/README.md](../simple-post-server/README.md)）。
 
-### HTTP 模式（独立服务）
-```bash
-cargo run -p simple-post-mcp -- --transport=http --port=4333
-```
+AI 客户端通过 Streamable HTTP 直连守护进程，不安装任何本地桥二进制：
 
-### 客户端免安装二进制的接入方式
-若客户端机器无法运行 Rust 二进制，可在服务端启动 `simple-post serve-web`，客户端直接配置 HTTP 端点：
 ```json
 {
   "mcpServers": {
     "simple-post": {
       "type": "http",
-      "url": "http://<host>:<mcp 端口>/mcp"
+      "url": "http://127.0.0.1:4174/mcp"
     }
   }
 }
 ```
 
-这个端口来自数据目录里 `mcp.port` 记录的 `port`（绑定地址、挂载路径与白名单也在同一份 `mcp.http_config` 里），由部署侧发布出来；主端口 `4173` 只服务 REST API 与 SPA。
-
-### 历史代理二进制迁移
-原位于 `src-tauri/src/bin/mcp_proxy.rs` 的 `simple-post-mcp-proxy` 已废弃移除，客户端配置迁移方式如下：
-```diff
-- {
--   "command": "simple-post-mcp-proxy"
-- }
-+ {
-+   "command": "simple-post-mcp"
-+ }
-```
+主端口 `4173` 只服务 REST API 与 SPA，不提供 `/mcp`。回环且未开远程访问时默认免口令（有 Host/Origin 守卫）；开放远程访问时必须配 Bearer 口令，客户端在 `headers.Authorization: "Bearer <口令>"` 中携带。
 
 ### 运行单元测试
 ```bash

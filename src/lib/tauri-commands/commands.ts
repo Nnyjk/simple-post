@@ -123,7 +123,7 @@ export const COMMANDS = {
   mcpAutoStartSet: 'mcp_auto_start_set',
 
   // ----- MCP capability policy -----
-  // 过滤 AI 客户端 `tools/list` 的三级全局能力。默认 `read_only` —— 用户在设置里
+  // 限制 AI 客户端可调用的底层工具的三级全局能力（`tools/list` 只列网关工具）。默认 `read_only` —— 用户在设置里
   // 选档之前该键不存在，而键不存在即解析为只读档。
   mcpCapabilityGet: 'mcp_capability_get',
   mcpCapabilitySet: 'mcp_capability_set',

@@ -46,7 +46,7 @@ export function ConnectionSection() {
   }, [refreshMcpAutoStart]);
 
   // ----- MCP capability policy -------------------------------
-  // 三档全局能力，过滤 AI 客户端看到的 `tools/list`。存于 sqlite `preferences.mcp.policy`，
+  // 三档全局能力，决定 api_search 列出与 api_call 可调用的底层工具。存于 sqlite `preferences.mcp.policy`，
   // UI 挂载时 hydrate、变更即持久化。键缺失解析为 `read_only`，故全新安装不可被写。
   type CapabilityPolicy = 'read_only' | 'safe_write' | 'full_access';
   const [capability, setCapability] = useState<CapabilityPolicy | null>(null);
@@ -239,12 +239,10 @@ export function ConnectionSection() {
       <McpHttpConfigSection />
 
       {/* ----- 客户端配置 ---------------------------------- */}
-      {/* 一格一种格式：按部署形态生成的 Claude Code HTTP 配置。没有传输方式
-          分页，也没有客户端选择器 —— HTTP 不需要在客户端机器上装任何东西，且是 daemon
-          换了端口后仍然有效的形态。见 `src/lib/mcp-client-config.ts`。 */}
+      {/* HTTP 直连片段按部署形态生成，客户端直接连守护进程的 Streamable HTTP 端点。 */}
       <SettingsCategory
         title="接入配置"
-        description="可直接粘贴到客户端的 Claude Code 配置；HTTP 方式无需在客户端安装二进制"
+        description="可直接粘贴到客户端的 Streamable HTTP 配置；端点 URL 由监听配置决定"
         icon={<FileJson className="h-3.5 w-3.5" />}
       >
         <div className="space-y-3 p-3">
@@ -255,7 +253,6 @@ export function ConnectionSection() {
               <CopyConfigTile
                 key={p.id}
                 icon={<FileJson className="h-4 w-4" />}
-                // 不给客户端标题：只支持一种格式时，格子自己的名字只会重复卡片标题。
                 description={configJson ? `${p.description} · ${p.configPath}` : reason}
                 configJson={configJson ?? `// ${reason}`}
               />
@@ -289,7 +286,7 @@ export function ConnectionSection() {
               // 只报数量。名字在下方的卡片里已列过一次，在这里再抄前八个，只是把同一份
               // 清单换个格式重说一遍。
               <div className="text-micro text-muted-foreground">
-                当前可见 {capabilityTools.length} 个工具
+                当前策略放行 {capabilityTools.length} 个底层工具（客户端工具清单常驻 2 个网关工具）
               </div>
             )}
           </div>

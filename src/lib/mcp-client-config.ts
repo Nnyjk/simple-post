@@ -4,14 +4,10 @@
  * - **对字段名较真**：不存在统一的「MCP 客户端配置 schema」，每个客户端都自创一套，而且
  *   差异是**静默**的——根键写错或 `type` 值写错不会报错，只是服务端永远不出现在该客户端的
  *   工具列表里。这是「复制这份配置」按钮最坏的失败方式。
- * - **只发布一个预设**，两条理由：
- *   1. stdio 那几列对本应用是死重量。桥接二进制（`simple-post-mcp`）不由这些客户端的
- *      安装器装上，生成的 `command` 路径还得用户手改；HTTP 在客户端机器上不需要任何东西，
- *      而这正是能跨重启一直可用的安排（见 AGENTS.md「MCP client must not hardcode a
- *      daemon port」）。
- *   2. 预设只有验证过才值得发。每个客户端都有自己那份写法（`streamableHttp`、
- *      `context_servers`、`servers`…），会静默过期；过期的行比没有更糟，因为用户分辨不出
- *      它已经过期。
+ * - **`MCP_CLIENT_PRESETS` 只放 HTTP 预设**：MCP 客户端只通过 Streamable HTTP 端点接入，
+ *   不存在本地桥进程；且预设只有验证过才值得发——每个客户端都有自己那份写法
+ *   （`streamableHttp`、`context_servers`、`servers`…），会静默过期；过期的行比没有更糟，
+ *   因为用户分辨不出它已经过期。
  * - 已验证的 Claude Code HTTP 形状：根键 `mcpServers`，http 项写 `type: "http"` 加 `url`。
  * - 端点地址只有一处：**MCP 守护进程自己的监听端口**。主端口不提供 MCP，故地址不再有
  *   「主端口上的 /mcp」那种回退。

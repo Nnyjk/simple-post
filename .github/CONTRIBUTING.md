@@ -70,9 +70,9 @@ npm run check
 
 出处：`AGENTS.md` → *Reverse-proxy base path is a runtime fact*。
 
-### 5. MCP 的 stdout 只有 JSON-RPC
+### 5. 守护进程 stdout 不混入脚本或日志输出
 
-`simple-post-mcp` 里 stdout 只承载 JSON-RPC 帧。日志与 panic 一律走 stderr。stdout 上出现非 JSON 会直接让 AI 客户端崩掉。
+MCP 守护进程链接了 core 的脚本沙箱，stdout 留给结构化输出；日志与 panic 一律走 stderr（`stdout_test.rs` 扫源码禁 `println!`）。
 
 出处：`AGENTS.md` → *MCP stdout discipline*。
 

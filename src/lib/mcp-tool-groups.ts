@@ -2,10 +2,9 @@
  * 「可用工具清单」表格的分类。
  *
  * daemon 报来的是按字母排好的扁平 `string[]`，所以按注册表本就在用的工具名前缀
- *（`env_`、`endpoint_`…）分组——这个前缀不是额外叠上去的启发式：Rust 注册表里的
- * `REQUIRED_CAPABILITY` 与 `tool_table()` 认的也是同一套约定，所以这里的每一组都对应
- * 一个内聚的能力档。名字不匹配任何前缀的工具不算错，它落进「其他」而不是
- * 消失，这样缺前缀这件事是看得见的而不是静默的。
+ *（`env_`、`endpoint_`…）分组；网关工具 `api_search` / `api_call` 与请求执行组的
+ * `api_` 前缀重叠，按精确名字归组。名字不匹配任何分类的工具不算错，它落进「其他」而不是
+ * 消失，这样未登记的名字是看得见的而不是静默的。
  */
 
 export interface ToolGroup {
@@ -17,8 +16,15 @@ export interface ToolGroup {
   items: string[];
 }
 
-const CATEGORIES: ReadonlyArray<{ key: string; label: string; prefix: string }> = [
-  // 「接口规格」排在最前：它是写侧的总入口，一次调用落一整份接口规范。
+const CATEGORIES: ReadonlyArray<{
+  key: string;
+  label: string;
+  prefix?: string;
+  exact?: readonly string[];
+}> = [
+  // 网关工具排在最前：客户端在 tools/list 里直接看到的是这两个入口。
+  { key: 'gateway', label: 'MCP 网关', exact: ['api_search', 'api_call'] },
+  // 「接口规格」紧跟网关：它是底层写侧的总入口，一次调用落一整份接口规范。
   { key: 'spec', label: '接口规格', prefix: 'spec_' },
   { key: 'env', label: '环境变量', prefix: 'env_' },
   { key: 'project', label: '项目', prefix: 'project_' },
@@ -44,7 +50,9 @@ export function groupTools(names: readonly string[]): ToolGroup[] {
   buckets.set(OTHER_GROUP_KEY, []);
 
   for (const name of names) {
-    const match = CATEGORIES.find((c) => name.startsWith(c.prefix));
+    const match = CATEGORIES.find((c) =>
+      c.exact ? c.exact.includes(name) : c.prefix ? name.startsWith(c.prefix) : false,
+    );
     buckets.get(match ? match.key : OTHER_GROUP_KEY)!.push(name);
   }
 

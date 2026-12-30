@@ -1,20 +1,17 @@
 //! `mcp.port` 端口文件：记录形状与读写。路径由 [`crate::paths`] 解析。
 //!
-//! daemon 启动时把一条小 JSON 记录（`mcp.port`）写到应用目录。GUI 启动时读它
-//! 以发现 daemon 端点；独立的 `simple-post-mcp` 桥接二进制读同一个文件，得知把
-//! JSON-RPC 流量转到哪里。
+//! daemon 启动时把一条小 JSON 记录（`mcp.port`）写到应用目录。监管者与端口登记器读写它，
+//! 用于端口登记、存活探测与配置指纹判定。
 //!
-//! 它住在 core 里而不是 server crate 里，因为**读它的一方不止一个**：
-//! `simple-post-server` 写它，`simple-post-mcp` 读它，而后者不能依赖前者（依赖方向是
-//! 单向的：`server → core`、`mcp → core`）。规则若各写一遍，两处就会漂——漂了之后
-//! 桥接二进制会连不上一个正在服务的 daemon，而症状离原因很远。
+//! 它住在 core 里而不是 server crate 里，因为路径解析与读写规则必须只有一份；写它的
+//! `simple-post-server` 依赖 core。规则若各写一遍，两处就会漂——漂了之后会误判一个
+//! 正在服务的 daemon，而症状离原因很远。
 //!
 //! 文件直接放在应用目录里：设了 `SIMPLE_POST_DATA_DIR` 就是它，否则是
 //! `<dirs::data_dir()>/simple-post/mcp.port`。
 //!
 //! 读路径在新位置不存在时会再看一眼旧 env 布局的 `<app_dir>/simple-post/mcp.port`：
-//! 只升级了 `simple-post-mcp` 桥接二进制、宿主还没启动过一次时，daemon 的记录还在旧
-//! 位置。该回落只服务这个升级窗口，且不创建任何目录。
+//! 宿主尚未完成旧布局迁移时，daemon 的记录可能还在旧位置。该回落不创建任何目录。
 
 use std::path::{Path, PathBuf};
 
@@ -37,8 +34,7 @@ pub fn port_file_path() -> Result<PathBuf, AppError> {
 
 /// 端口文件里的那条记录：形状 + 它自己的时间戳 + 它服务的配置的指纹。
 ///
-/// daemon 启动时写入的内容。renderer 从不看到它；桥接二进制只取其中的 `port`，
-/// 其余原样转发。
+/// daemon 启动时写入的内容。renderer 不直接读它；监管者与端口登记器读取完整记录。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct PortRecord {
     /// daemon 进程 PID。0 表示「尚不知道」（文件写入与 `child.id()` 往返之间会
@@ -62,7 +58,7 @@ pub struct PortRecord {
 ///
 /// 指纹是同一个 JSON 对象里的另一个顶层键，**不在** [`PortRecord`] 结构里。
 /// [`PortRecord`] 在 daemon 侧被逐字段构造，给它加字段就得改那个文件。顶层键的
-/// 形状不动，故读这个文件的第三方（桥接二进制、`scripts/mcp-repl.mjs`）解析得了。
+/// 形状不动，故读这个文件的脚本（如 `scripts/mcp-repl.mjs`）解析得了。
 pub const CONFIG_FINGERPRINT_KEY: &str = "config_fingerprint";
 
 /// 端口文件里的一条完整内容：那条记录 + 它服务的 HTTP 配置的指纹。
@@ -149,10 +145,10 @@ pub fn read() -> Option<PortRecord> {
     read_entry().map(|entry| entry.record)
 }
 
-/// 读端口文件里的端口号。读它的一方（桥接二进制）只需要这一个数。
+/// 读端口文件里的端口号，供只需要监听端口数的调用方使用。
 ///
-/// 新路径不存在时回落旧 env 布局的 `<app_dir>/simple-post/mcp.port`——只升级桥接
-/// 二进制、宿主还没启动过时，daemon 的记录还在旧位置。默认布局下两者是同一路径。
+/// 新路径不存在时回落旧 env 布局的 `<app_dir>/simple-post/mcp.port`——宿主还没完成
+/// 旧布局迁移时，daemon 的记录还在旧位置。默认布局下两者是同一路径。
 /// 与 [`read_entry`] 不同，它**不**创建任何目录。
 pub fn read_port() -> Option<u16> {
     read_port_at(&crate::paths::data_dir_readonly().ok()?)

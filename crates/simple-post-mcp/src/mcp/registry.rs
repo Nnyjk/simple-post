@@ -7,10 +7,10 @@ use simple_post_core::permissions::{resolve_capability, Capability, CapabilityPo
 
 use super::protocol::{ToolDescriptor, ToolEntry};
 use super::state::AppState;
-use super::{dynamic_ops, env_ops, http_ops, project_ops, response_parse, variable_fill};
+use super::{dynamic_ops, env_ops, http_ops, meta, project_ops, response_parse, variable_fill};
 
-/// 完整工具注册表。这里的顺序就是 `tools/list` 的顺序，按类别分组，方便人在
-/// `/mcp/tools` 里看。
+/// 完整工具注册表（48 个底层工具 + 2 个网关工具）。这里的顺序是 `api_search`
+/// 目录与 handler 查找的顺序；`tools/list` 只返回末尾两个网关工具。
 pub(crate) fn tool_table() -> &'static [ToolEntry] {
     static TABLE: std::sync::OnceLock<Vec<ToolEntry>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
@@ -33,6 +33,9 @@ pub(crate) fn tool_table() -> &'static [ToolEntry] {
 
         // dynamic_ops：动态变量 7 个
         v.extend(dynamic_ops::table());
+
+        // meta：网关工具 2 个。tools/list 只出这两个，48 个底层工具留在表里供 dispatch 调用。
+        v.extend(meta::table());
 
         v
     })
@@ -114,6 +117,9 @@ pub const REQUIRED_CAPABILITY: &[(&str, Capability)] = &[
     ("dynamic_var_delete", Capability::Delete),
     ("dynamic_var_resolve", Capability::Send),
     ("dynamic_var_set_override", Capability::Update),
+    // 网关工具：外层只读放行；api_call 转入内层 dispatch 时重查内层工具的 Capability。
+    ("api_search", Capability::Read),
+    ("api_call", Capability::Read),
 ];
 
 /// 在小表 `REQUIRED_CAPABILITY` 上线性查。未知名返回 `None`，调用方必须自己
@@ -125,27 +131,34 @@ pub fn required_capability(name: &str) -> Option<Capability> {
         .map(|(_, c)| *c)
 }
 
-/// 全部工具描述符的快照（给 `tools/list` 与 `/mcp/tools`）。按当前 [`CapabilityPolicy`] 滤掉
-/// 策略不覆盖的工具——这是 LLM 可见清单的唯一真相，配错的策略绝不能把写工具泄给 AI。
-/// 未设置策略时取 [`CapabilityPolicy::ReadOnly`]（safe-by-default）：没进过设置面板的用户只看到
-/// 只读清单。
-pub async fn tool_descriptors(state: &AppState) -> Vec<ToolDescriptor> {
+/// `tools/list` 与 `/mcp/tools` 的描述符快照：只返回两个网关工具，不按策略隐藏网关本身。
+/// 底层工具由 `api_search` 按当前策略列出、由 `api_call` 在 `dispatch` 里重查 Gate A。
+pub async fn tool_descriptors(_state: &AppState) -> Vec<ToolDescriptor> {
+    tool_table()
+        .iter()
+        .filter(|e| meta::is_gateway_tool(e.name))
+        .map(|e| ToolDescriptor {
+            name: e.name.to_string(),
+            description: e.description.to_string(),
+            input_schema: e.schema.clone(),
+        })
+        .collect()
+}
+
+/// 当前策略放行的底层工具名（不含网关工具）。设置页的「当前策略放行」计数读这里；
+/// 未设置策略时取 [`CapabilityPolicy::ReadOnly`]。
+pub async fn allowed_operation_names(state: &AppState) -> Vec<String> {
     let policy = resolve_capability(&state.pool)
         .await
         .unwrap_or(CapabilityPolicy::default());
     tool_table()
         .iter()
         .filter(|e| {
-            // fail **closed**：注册了却没有 capability 行的工具是注册表 bug，
-            // 藏起来比把用户没批准过的写工具暴露给 AI 客户端安全。
-            required_capability(e.name)
-                .map(|req| policy.satisfies(req))
-                .unwrap_or(false)
+            !meta::is_gateway_tool(e.name)
+                && required_capability(e.name)
+                    .map(|req| policy.satisfies(req))
+                    .unwrap_or(false)
         })
-        .map(|e| ToolDescriptor {
-            name: e.name.to_string(),
-            description: e.description.to_string(),
-            input_schema: e.schema.clone(),
-        })
+        .map(|e| e.name.to_string())
         .collect()
 }

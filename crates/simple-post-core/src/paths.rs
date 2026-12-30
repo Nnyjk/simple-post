@@ -1,9 +1,8 @@
 //! 应用目录：`store.db`、`mcp.port`、`logs/` 都直接放在这里。
 //!
 //! `SIMPLE_POST_DATA_DIR` 非空时它的值就是应用目录；否则应用目录是
-//! `<dirs::data_dir()>/simple-post`。桌面端、`serve-web`、MCP 守护进程与
-//! `simple-post-mcp` 桥接二进制都经这里解析——任何一处另写一遍，两端就会指向不同的
-//! 库或端口文件。
+//! `<dirs::data_dir()>/simple-post`。桌面端、`serve-web` 与 MCP 守护进程都经这里解析——
+//! 任何一处另写一遍，两端就会指向不同的库或端口文件。
 //!
 //! [`data_dir`] 在返回前创建应用目录，把旧布局的库快照进来、其余文件搬进来；其余路径函数都是纯函数。
 
@@ -46,8 +45,7 @@ pub fn resolve_data_dir(
     Ok(base.join(APP_DIR_NAME))
 }
 
-/// 解析应用目录但不创建目录。桥接二进制只读 `mcp.port`，读路径不该在用户的磁盘上留下
-/// 应用目录。
+/// 解析应用目录但不创建目录。只读 `mcp.port` 的路径不应在用户的磁盘上留下应用目录。
 pub fn data_dir_readonly() -> Result<PathBuf, AppError> {
     let env = std::env::var_os(DATA_DIR_ENV);
     resolve_data_dir(env.as_deref(), dirs::data_dir().as_deref())

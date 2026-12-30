@@ -16,7 +16,7 @@ graph TD
   FE["src/ 前端<br/>React 19 + Zustand"] -->|invokeCmd| TAURI["simple-post<br/>src-tauri：Tauri 壳 + commands/ + CLI"]
   FE -->|fetch /api| SERVER
   TAURI -->|依赖| SERVER["simple-post-server<br/>web_api / daemon_supervisor / dto / 四个 *_api 编排层"]
-  TAURI -->|依赖| MCP["simple-post-mcp<br/>48 工具 / dispatch / daemon router / stdio 桥"]
+  TAURI -->|依赖| MCP["simple-post-mcp<br/>48 工具 / dispatch / Streamable HTTP router"]
   SERVER -->|依赖| MCP
   SERVER -->|依赖| CORE["simple-post-core<br/>domain / db / http_executor / script / dynamic / url / tls"]
   SERVER -->|依赖| IA["simple-post-interchange<br/>IR + 导入导出"]
@@ -29,10 +29,10 @@ graph TD
 | `simple-post-core` | 领域模型、SQLite、出站 HTTP、脚本沙箱、动态变量、TLS、URL 规则 | Tauri、axum |
 | `simple-post-server` | REST + SPA 宿主、daemon supervisor、端口登记、bearer 鉴权、线格式 DTO、两个传输共享的编排层 | 默认不依赖 Tauri（`gui` feature 才挂） |
 | `simple-post-interchange` | 外来格式 ↔ IR ↔ `domain`，含诊断与指纹去重 | Tauri、axum；`core` 不知道 Postman/OpenAPI 存在 |
-| `simple-post-mcp` | JSON-RPC 派发、工具注册表、能力门、`variable_fill` 解析、stdio 桥 | 刻意**不依赖** interchange |
-| `simple-post`（src-tauri） | 桌面 GUI、`#[tauri::command]` 面、CLI 四分支 | — |
+| `simple-post-mcp` | JSON-RPC 派发、工具注册表、能力门、`variable_fill` 解析、Streamable HTTP router | 刻意**不依赖** interchange |
+| `simple-post`（src-tauri） | 桌面 GUI、`#[tauri::command]` 面、CLI 三分支 | — |
 
-**为什么 `simple-post-mcp` 不依赖 `interchange`**：MCP 的 scope 里没有任何导入导出工具。独立成 crate 就是为了让桥接二进制不必背上 YAML 解析器与两套外来格式模型（`crates/simple-post-interchange/README.md` 开头即写明）。如果哪天要给 AI 一个「导入 Postman」的工具，那是一次**体积与依赖方向的决策**，不是顺手加一行 use。
+**为什么 `simple-post-mcp` 不依赖 `interchange`**：MCP 的 scope 里没有任何导入导出工具。独立成 crate 就是为了让 MCP 宿主不必背上 YAML 解析器与两套外来格式模型（`crates/simple-post-interchange/README.md` 开头即写明）。如果哪天要给 AI 一个「导入 Postman」的工具，那是一次**体积与依赖方向的决策**，不是顺手加一行 use。
 
 **为什么 `gui` feature 默认关闭**：`crates/simple-post-server/Cargo.toml` 的 `gui = ["dep:tauri"]` 只重新挂上三个吃 `AppHandle` 的 daemon 动词（`ensure_started` / `start` / `restart`），作用是把 `daemon://crashed` 事件送回 webview。`src-tauri` 打开它，Docker 镜像不开。**不要为了「多共享点代码」把它挪进 default**——那正是这个 feature 存在的理由。
 
@@ -69,7 +69,7 @@ graph TD
 
 ## 不变量（改动会破什么）
 
-- **依赖方向不能出现反向边**：`core` 里 `use simple_post_server` 或 `server` 里 `use tauri` 都会让镜像重新背上 GUI 栈；`mcp → interchange` 会让桥接二进制多一个 YAML 解析器。
+- **依赖方向不能出现反向边**：`core` 里 `use simple_post_server` 或 `server` 里 `use tauri` 都会让镜像重新背上 GUI 栈；`mcp → interchange` 会让 MCP 宿主多背一个 YAML 解析器。
 - **编排层只写一次**：任何「取内容 → 折形状 → 落库」的逻辑放进 server crate 的 `*_api`，两侧薄壳只做线格式。写在某一侧，另一侧会静默少一半功能。
 - **`commands/mod.rs` 必须是 glob `pub use`**：列条目会把 `#[tauri::command]` 生成的 `__cmd__<name>` 宏留在子模块，`generate_handler!` 解析不到，编译报 E0433。
 - **DTO 只定义在 `server::dto`**；`src-tauri/src/commands/dto.rs` 保持转发。

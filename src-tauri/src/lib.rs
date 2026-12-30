@@ -39,7 +39,7 @@ pub use simple_post_server::{
 
 // CLI 入口。`serve-web` / `mcp` 与宿主无关，归 server crate；桌面二进制仍转发到它们，
 // `cargo run -- serve-web`（即 `npm run dev:split`）行为不变。
-pub use simple_post_server::{init_tracing, run_mcp, run_mcp_proxy, run_serve_web};
+pub use simple_post_server::{init_tracing, run_mcp, run_serve_web};
 
 // ----- HTTP 请求命令 --------------------------------------------------------
 //

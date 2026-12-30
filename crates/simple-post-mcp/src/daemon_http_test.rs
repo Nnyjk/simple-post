@@ -372,8 +372,8 @@ fn initialize_declares_the_resources_capability() {
     );
 }
 
-/// `AppState`，它的池只被 router 构建类测试**借用** —— 不会跑任何 handler，所以内存
-/// 数据库根本没被碰到。
+/// `AppState`，它的池被 router 构建与 `tools/list` 测试借用；`tools/list` 只读静态注册表，
+/// 不会查询这份未建表的内存数据库。
 fn test_state() -> AppState {
     AppState {
         pool: r2d2::Pool::builder()
@@ -382,6 +382,24 @@ fn test_state() -> AppState {
             .expect("in-memory pool"),
         started_at: std::time::Instant::now(),
     }
+}
+
+#[tokio::test]
+async fn tools_list_handler_always_returns_only_gateway_tools() {
+    let body =
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }).to_string();
+    let response = handle_mcp_post(State(Arc::new(test_state())), HeaderMap::new(), body).await;
+    let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_slice(&bytes).unwrap();
+    let names: Vec<&str> = parsed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, vec!["api_search", "api_call"]);
 }
 
 // -------------------------------------------------------------------------
@@ -421,7 +439,11 @@ fn a_wildcard_bind_still_accepts_an_allowlisted_host() {
 // -------------------------------------------------------------------------
 
 async fn dispatch_envelope(body: serde_json::Value) -> (axum::http::StatusCode, Vec<u8>) {
-    let response = dispatch_mcp_request(Arc::new(test_state()), body.to_string()).await;
+    dispatch_raw(&HeaderMap::new(), &body.to_string()).await
+}
+
+async fn dispatch_raw(headers: &HeaderMap, body: &str) -> (axum::http::StatusCode, Vec<u8>) {
+    let response = dispatch_mcp_request(Arc::new(test_state()), headers, body).await;
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
         .await
@@ -430,7 +452,7 @@ async fn dispatch_envelope(body: serde_json::Value) -> (axum::http::StatusCode, 
 }
 
 #[tokio::test]
-async fn a_notification_without_id_returns_no_response_body() {
+async fn a_notification_without_id_returns_202_with_no_body() {
     for body in [
         serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
         serde_json::json!({ "jsonrpc": "2.0", "method": "notifications/cancelled" }),
@@ -438,8 +460,83 @@ async fn a_notification_without_id_returns_no_response_body() {
         serde_json::json!({ "jsonrpc": "2.0", "method": "no/such" }),
     ] {
         let (status, bytes) = dispatch_envelope(body.clone()).await;
-        assert_eq!(status, axum::http::StatusCode::NO_CONTENT, "{body}");
+        assert_eq!(status, axum::http::StatusCode::ACCEPTED, "{body}");
         assert!(bytes.is_empty(), "notification 不得回响应体：{body}");
+    }
+}
+
+#[tokio::test]
+async fn malformed_json_batches_and_bad_versions_return_http_400() {
+    let (status, bytes) = dispatch_raw(&HeaderMap::new(), "{not json").await;
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"]["code"], -32700);
+
+    for batch in [
+        "[]".to_string(),
+        r#"[{"jsonrpc":"2.0","id":1,"method":"ping"}]"#.to_string(),
+        "123".to_string(),
+    ] {
+        let (status, bytes) = dispatch_raw(&HeaderMap::new(), &batch).await;
+        assert_eq!(status, axum::http::StatusCode::BAD_REQUEST, "{batch}");
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["error"]["code"], -32600, "{batch}");
+    }
+
+    let (status, _) = dispatch_raw(
+        &HeaderMap::new(),
+        r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#,
+    )
+    .await;
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+
+    let mut headers = HeaderMap::new();
+    headers.insert("mcp-protocol-version", "1999-01-01".parse().unwrap());
+    let (status, bytes) =
+        dispatch_raw(&headers, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).await;
+    assert_eq!(status, axum::http::StatusCode::BAD_REQUEST);
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value["error"]["code"], -32600);
+
+    for supported in SUPPORTED_PROTOCOL_VERSIONS {
+        headers.insert("mcp-protocol-version", supported.parse().unwrap());
+        let (status, _) =
+            dispatch_raw(&headers, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).await;
+        assert_eq!(status, axum::http::StatusCode::OK, "{supported}");
+    }
+}
+
+#[tokio::test]
+async fn initialize_negotiates_protocol_version() {
+    for supported in SUPPORTED_PROTOCOL_VERSIONS {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": supported }
+        });
+        let (status, bytes) = dispatch_envelope(body).await;
+        assert_eq!(status, axum::http::StatusCode::OK);
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["result"]["protocolVersion"], supported);
+    }
+
+    for params in [
+        serde_json::json!({ "protocolVersion": "1999-01-01" }),
+        serde_json::json!({}),
+    ] {
+        let body = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": params
+        });
+        let (_, bytes) = dispatch_envelope(body).await;
+        let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            value["result"]["protocolVersion"],
+            SUPPORTED_PROTOCOL_VERSIONS[0]
+        );
     }
 }
 
@@ -476,42 +573,74 @@ async fn an_explicit_null_id_is_a_request_not_a_notification() {
     assert!(response.get("result").is_some(), "{response}");
 }
 
-// -------------------------------------------------------------------------
-// --transport=http 本地桥的 Host / Origin 守卫
-// -------------------------------------------------------------------------
+/// 走真实 socket 的 Streamable HTTP 往返：验证 `/mcp` 与 `/mcp/` 双挂载、GET 405、
+/// 通知 202 与协议头协商在同一路由器上同时成立。
+#[tokio::test]
+async fn streamable_http_serves_both_slash_variants_and_405_for_get() {
+    let router = build_router_with_config(Arc::new(test_state()), &McpHttpConfig::default());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind loopback");
+    let addr = listener.local_addr().expect("local addr");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
 
-#[test]
-fn local_bridge_accepts_loopback_hosts_and_absent_origin() {
-    for host in ["127.0.0.1:4333", "localhost:4333", "[::1]:4333"] {
-        assert!(
-            check_loopback_bridge_access(Some(host), None).is_ok(),
-            "loopback Host {host} 应当放行"
-        );
-    }
-    for origin in [
-        "http://127.0.0.1:5173",
-        "http://localhost:3000",
-        "https://[::1]:8443",
-    ] {
-        assert!(
-            check_loopback_bridge_access(Some("127.0.0.1:4333"), Some(origin)).is_ok(),
-            "loopback Origin {origin} 应当放行"
-        );
-    }
-}
+    let client = reqwest::Client::new();
+    let base = format!("http://{addr}");
+    let result = async {
+        for path in ["/mcp", "/mcp/"] {
+            let response = client
+                .post(format!("{base}{path}"))
+                .header("Content-Type", "application/json")
+                .body(
+                    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}"#,
+                )
+                .send()
+                .await
+                .expect("initialize request");
+            assert_eq!(response.status(), reqwest::StatusCode::OK, "{path}");
+            assert!(response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with("application/json")));
+            let body: Value = response.json().await.expect("json body");
+            assert_eq!(body["result"]["protocolVersion"], "2025-06-18");
+        }
 
-#[test]
-fn local_bridge_rejects_non_loopback_host_or_origin() {
-    for host in [None, Some("10.0.0.5:4333"), Some("evil.example"), Some("")] {
-        assert!(
-            check_loopback_bridge_access(host, None).is_err(),
-            "非回环 Host {host:?} 必须拒绝"
-        );
+        let list = client
+            .post(format!("{base}/mcp/"))
+            .header("Content-Type", "application/json")
+            .header("MCP-Protocol-Version", "2025-06-18")
+            .body(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#)
+            .send()
+            .await
+            .expect("tools/list request");
+        assert_eq!(list.status(), reqwest::StatusCode::OK);
+        let listed: Value = list.json().await.expect("tools json");
+        assert_eq!(listed["result"]["tools"].as_array().map(Vec::len), Some(2));
+
+        let notification = client
+            .post(format!("{base}/mcp"))
+            .header("Content-Type", "application/json")
+            .header("MCP-Protocol-Version", "2025-06-18")
+            .body(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            .send()
+            .await
+            .expect("notification request");
+        assert_eq!(notification.status(), reqwest::StatusCode::ACCEPTED);
+        assert!(notification.bytes().await.expect("bytes").is_empty());
+
+        let get_sse = client
+            .get(format!("{base}/mcp"))
+            .send()
+            .await
+            .expect("GET request");
+        assert_eq!(get_sse.status(), reqwest::StatusCode::METHOD_NOT_ALLOWED);
     }
-    for origin in ["https://evil.example", "null", "file://localhost", ""] {
-        assert!(
-            check_loopback_bridge_access(Some("127.0.0.1:4333"), Some(origin)).is_err(),
-            "非回环 Origin {origin:?} 必须拒绝"
-        );
-    }
+    .await;
+
+    server.abort();
+    result
 }

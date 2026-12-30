@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-`simple-post` 是 Windows 优先的桌面 API 调试工具（Postman 类），差异化在**内置 MCP server**：外部 AI 客户端经 48 个 MCP 工具列出、搜、发、改接口定义。技术栈 **Tauri 2 + React 19 + TypeScript** 压在 **Cargo workspace** 上（`rusqlite` 存 SQLite，`reqwest` 发请求，`axum` 起服务），一份 Rust 核心交付三种形态：Tauri 桌面应用、无头 `serve-web`（REST + SPA）与 `simple-post-mcp` 打桥。桥**只以编译产物分发**（不在 crates.io、没有 npm 包、release 只带桌面安装包），只能从源码建：`cargo install --path crates/simple-post-mcp`。
+`simple-post` 是 Windows 优先的桌面 API 调试工具（Postman 类），差异化在**内置 MCP server**：`tools/list` 只常驻 `api_search` / `api_call` 两个网关工具，外部 AI 客户端经它们按需发现并调用 48 个底层工具（也可按底层名直调 `tools/call`）来列出、搜、发、改接口定义。技术栈 **Tauri 2 + React 19 + TypeScript** 压在 **Cargo workspace** 上（`rusqlite` 存 SQLite，`reqwest` 发请求，`axum` 起服务），一份 Rust 核心交付两种宿主形态：Tauri 桌面应用与无头 `serve-web`（REST + SPA）。MCP 客户端只通过 **Streamable HTTP** 接入独立 MCP 守护进程（`mcp` 子命令）的 `/mcp` 端点，默认固定端口 `4174`；不提供 stdio 桥或独立桥二进制。
 
 文档一半中文（`README.md`、三份 crate README），代码与标识符英文。`README.md` 是给人看的产品文档，本文件是 **agent 的运行契约**：只有「不知道就会写错」的事实才留在这里。
 
@@ -33,8 +33,8 @@
 | Tauri shell + CLI | `src-tauri/` | 桌面 GUI 与 `#[tauri::command]` 面（`commands/`）；其余全部从 server crate 再导出，故 `crate::daemon_supervisor` / `crate::web_api` 仍在这里解析 |
 | Server host | `crates/simple-post-server/` | `serve-web` 的 REST/SPA、守护进程监管、端口登记、bearer 鉴权、线上 DTO。**默认不含 Tauri** —— 容器镜像建的就是它 |
 | Core library | `crates/simple-post-core/` | 域模型、SQLite（`db/`）、`http_executor`、`permissions`、`error`，以及 `dynamic` / `oauth2` / `path_params` / `script` / `spec` / `template` / `tls` / `url` 模块；无 Tauri、无 axum |
-| Interchange | `crates/simple-post-interchange/` | 外来格式 ↔ `domain`。**`simple-post-mcp` 刻意不依赖它**，故 MCP 二进制不必背上 YAML 解析器 |
-| MCP server | `crates/simple-post-mcp/` | JSON-RPC 2.0 dispatch（48 工具）、axum HTTP daemon、stdio 桥 |
+| Interchange | `crates/simple-post-interchange/` | 外来格式 ↔ `domain`。**`simple-post-mcp` 刻意不依赖它**，故 MCP crate 不必背上 YAML 解析器 |
+| MCP server | `crates/simple-post-mcp/` | JSON-RPC 2.0 dispatch（2 网关工具 + 48 底层工具）、无状态 axum Streamable HTTP daemon（纯库 crate，无 `[[bin]]`、无 stdio 桥） |
 | Frontend | `src/` | React 19 + Vite 8 + Zustand 5 + Tailwind 4 + CodeMirror 6 |
 
 依赖方向只有一条：`simple-post (Tauri) → simple-post-server → simple-post-mcp → simple-post-core`（server 转发 mcp crate 的 spec / dynamic 操作，故 mcp 夹在中间）。`simple-post-server` 保持 Tauri-free 是 Dockerfile 运行阶段不装任何包的前提。
@@ -79,8 +79,9 @@
 
 ### MCP：防线与契约
 
-- **stdout 纪律。** `simple-post-mcp` 的 stdout 只跑 JSON-RPC 帧；日志与 panic 走 stderr。`simple-post-core::script` 也链接进这个 daemon，故它连 `println!` 都不许有（`stdout_test.rs` 扫源码）。
-- **权限两道门，都 fail-closed。** 默认策略 `read_only`。Gate A（全局）：`mcp::tool_descriptors` 按 `REQUIRED_CAPABILITY` 过滤 `tools/list`，`mcp::dispatch` 在处理前再查一次（客户端直调 `tools/call` 绕不过去，只会拿到 `AppError::PermissionDenied`），无能力行的工具视为未分类并**拒绝**。`Capability` 顺序 `Read < Create < Update < Delete < Send`，`Send`（出站 HTTP）只在 `full_access` 可见。Gate B（逐项目）：`required_permission()` 走 `permissions` 表（`Read < ReadCall < Full`，默认 `ReadCall`），未知工具名按 `Full`。
+- **stdout 纪律。** MCP 守护进程的 stdout 只留给结构化输出；日志与 panic 走 stderr。`simple-post-core::script` 也链接进这个 daemon，故它连 `println!` 都不许有（`stdout_test.rs` 扫源码）。
+- **权限两道门，都 fail-closed。** 默认策略 `read_only`。Gate A（全局）：`tools/list` 只经 `mcp::tool_descriptors` 出 `api_search` / `api_call`（均 `Read`）；`api_call` 把内层工具名交回 `mcp::dispatch`，由 `mcp::dispatch` 按内层 `REQUIRED_CAPABILITY` 再查一次能力门（直调内层 `tools/call` 走同一条路径，只会拿到 `AppError::PermissionDenied`），无能力行的工具视为未分类并**拒绝**。`Capability` 顺序 `Read < Create < Update < Delete < Send`，`Send`（出站 HTTP）只在 `full_access` 可见。Gate B（逐项目）：`required_permission()` 走 `permissions` 表（`Read < ReadCall < Full`，默认 `ReadCall`），未知工具名按 `Full`。
+- **网关与传输契约。** `api_search`（`meta.rs`）按当前 policy 列出底层工具的紧凑索引（`{name, description}`）或带 `inputSchema` 的描述符（`names` 批量 / `include_schema`），永不列网关工具；`api_call` 拒绝调用网关工具以防递归（外层恒 `Read`，靠内层 Gate A 兜住只读档）。设置页「放行底层工具数」读 `allowed_operation_names`，不要改读 `tool_descriptors`。`POST /mcp` 的 `tools/list` 恒只返回这两个网关工具，无旧版视图分支。**传输只有无状态 Streamable HTTP**：`mcp` 子命令无 `--transport` 参数、不产出独立桥二进制；`daemon_http.rs` 同时挂 `/mcp` 与 `/mcp/`（自定义挂载路径同理），POST 回 `application/json`，通知回 `202` 空体，解析失败 / 批处理数组 / 非 2.0 版本 / 非法 `MCP-Protocol-Version` 请求头回 HTTP 400 + JSON-RPC 错误，GET 不挂 SSE 由 axum 回 `405`；`initialize` 回显支持的 `protocolVersion`（`2025-11-25` / `2025-06-18` / `2025-03-26` / `2024-11-05`），未知版本回 `2025-11-25`。
 - **Gate B 只会以两种方式静默失效，两种都发生过。** 一是**传错项目 id**：必须用 `db::nodes::root_id_of` / `db::environments::lookup_project_id` 取真实归属，传字面量 `"global"` 时 `agent_permissions.project_id` 是指向 `projects(id)` 的外键、而 id 是 `proj_<millis>` 铸的，查不到行就回落到 `Permission::default()`，于是每个写工具永久被拒而注册看起来完全正常（`project_create` / `project_list` 按构造没有归属项目，跳过 Gate B 是对的）。二是**丢掉结果**：`check_permission(..).await.ok()` 能编译并通过肉眼评审，要用 `?` 传播。回归网是 `crates/simple-post-mcp/src/mcp/mod_test.rs` 里的 `no_gate_is_passed_the_literal_global` 与 `no_permission_check_result_is_discarded`——它们是源码级扫描，改注释也可能让它们变红。
 - **加一个 MCP 工具要改两处注册表。** `tool_table()` 里加了工具却没加 `REQUIRED_CAPABILITY` 行，它就完全绕开全局能力门；`every_registered_tool_has_a_capability` 与其反向 `every_capability_row_names_a_registered_tool` 是这个错的哨兵。
 - **线上字段名是 camelCase，手写 JSON 是第三个出口。** `ToolDescriptor.input_schema` 与 `CallToolResult.is_error` 靠 `#[serde(rename_all = "camelCase")]` 输出成 `inputSchema` / `isError`，但 `daemon_http.rs::handle_tools_call` 的失败分支用 `json!({…})` 自己拼信封，绕开这两个结构体——只修结构体会留下那一处。工具失败是 `CallToolResult` 里的 `is_error: true`（不是 JSON-RPC 信封错误），LLM 客户端才看得见。`CallToolContent` 的 `rename_all = "snake_case"` 管的是 `type` 这个 tag，别混。
