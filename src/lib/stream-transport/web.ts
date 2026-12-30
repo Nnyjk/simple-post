@@ -9,7 +9,7 @@
  * bearer 与 base path 沿用 `readApiBase` / `readBearerFromStorage`，与其它 REST 调用同一套。
  */
 import { readBearerFromStorage } from '../tauri-commands/bearer';
-import { readApiBase } from '../tauri-commands';
+import { noteUnauthorizedResponse, readApiBase } from '../tauri-commands';
 import { UPLOAD_ROUTES } from '../tauri-commands/web-routes';
 import { forgetUpload, uploadFiles, uploadForm } from '../web-uploads';
 import { dispatchSseEvent, dispatchWsEvent } from './dispatch';
@@ -157,6 +157,7 @@ async function connect(
   };
   try {
     const response = await fetch(url, init);
+    noteUnauthorizedResponse(response);
     if (!response.ok) throw await httpFailure(response, url);
     onAccepted?.();
     terminalSeen = await readEventStream(response, emit, isTerminal);
@@ -274,6 +275,7 @@ export function openWsSession(args: WsConnectArgs, handlers: WsHandlers): WsSess
         headers: webHeaders({ 'content-type': 'application/json' }),
         body: JSON.stringify({ kind, data, base64: base64 ?? null }),
       });
+      noteUnauthorizedResponse(response);
       if (!response.ok) throw new Error(`WebSocket 发送失败：HTTP ${response.status}`);
     },
     async close(code, reason): Promise<void> {

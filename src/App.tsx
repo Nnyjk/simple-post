@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect } from 'react';
 import { WelcomeScreen } from '@/features/welcome/WelcomeScreen';
+import { WebAuthScreen } from '@/features/web-auth/WebAuthScreen';
 import { useAppStore, SETTINGS_TAB_ID } from '@/stores/app-store';
 import { BootSplashGate } from '@/features/welcome/BootSplashGate';
 
@@ -78,6 +79,7 @@ function App() {
   // GSAP（~38 kB gzip），欢迎页一个都不需要。挂在 `open` 上让下载发生在
   // 需要它的那次点击。
   const bootstrapError = useAppStore((s) => s.bootstrapError);
+  const webAuthRequired = useAppStore((s) => s.webAuthRequired);
   const newItemOpen = useAppStore((s) => s.newItem.open);
   const newItemType = useAppStore((s) => s.newItem.type);
   // 裸引用而非派生对象，selector 规则见 `stores/app-store.ts`。
@@ -141,30 +143,36 @@ function App() {
       {/* store 能渲染真实数据（或已失败）后移除静态 HTML 启动闪屏，
           见 features/welcome/BootSplashGate.tsx。 */}
       <BootSplashGate />
-      {/* 跨两个 surface：第 1 层 bootstrap 失败时欢迎页已挂载，没有顶栏可承载它。
-          有错才挂载。 */}
-      {bootstrapError !== null && (
-        <Suspense fallback={null}>
-          <BootstrapErrorBanner />
-        </Suspense>
-      )}
-      {onWelcomeSettings ? (
-        <Suspense fallback={<SurfaceFallback label="加载设置…" />}>
-          <SettingsSurface />
-        </Suspense>
-      ) : onWelcome ? (
-        <WelcomeScreen />
+      {webAuthRequired ? (
+        <WebAuthScreen />
       ) : (
-        <Suspense fallback={<SurfaceFallback />}>
-          <WorkspaceShell />
-        </Suspense>
-      )}
-      {/* Portal 渲染，且是唯一必须跨 surface 存活的创建对话框：
-          项目可从欢迎页、顶栏下拉或命令面板创建，而前两者在不同 surface 上。 */}
-      {newItemOpen && newItemType === 'project' && (
-        <Suspense fallback={null}>
-          <CreateProjectDialog />
-        </Suspense>
+        <>
+          {/* 跨两个 surface：第 1 层 bootstrap 失败时欢迎页已挂载，没有顶栏可承载它。
+              有错才挂载。 */}
+          {bootstrapError !== null && (
+            <Suspense fallback={null}>
+              <BootstrapErrorBanner />
+            </Suspense>
+          )}
+          {onWelcomeSettings ? (
+            <Suspense fallback={<SurfaceFallback label="加载设置…" />}>
+              <SettingsSurface />
+            </Suspense>
+          ) : onWelcome ? (
+            <WelcomeScreen />
+          ) : (
+            <Suspense fallback={<SurfaceFallback />}>
+              <WorkspaceShell />
+            </Suspense>
+          )}
+          {/* Portal 渲染，且是唯一必须跨 surface 存活的创建对话框：
+              项目可从欢迎页、顶栏下拉或命令面板创建，而前两者在不同 surface 上。 */}
+          {newItemOpen && newItemType === 'project' && (
+            <Suspense fallback={null}>
+              <CreateProjectDialog />
+            </Suspense>
+          )}
+        </>
       )}
     </div>
   );
