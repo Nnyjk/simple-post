@@ -39,6 +39,22 @@ export function readBearerFromStorage(): string | null {
   }
 }
 
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+/** 注册 401 回调，返回取消注册函数。 */
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
+/** 通知所有订阅者：当前会话没有有效 bearer，界面应切到令牌登录页。 */
+export function notifyUnauthorized(): void {
+  for (const listener of unauthorizedListeners) listener();
+}
+
 /**
  * 一次性引导：URL 带 `?token=<x>` 时持久化它（覆盖旧值 —— 用户刚轮换了凭据）
  * 并删掉 query，免得 bearer 落进浏览器历史 / Referer 头。返回该 token（或 null）。

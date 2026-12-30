@@ -8,7 +8,11 @@
 import { invoke as tauriInvoke } from '@tauri-apps/api/core';
 
 import { COMMANDS, type TauriCommand } from './tauri-commands/commands';
-import { readBearerFromStorage } from './tauri-commands/bearer';
+import {
+  clearBearerFromStorage,
+  notifyUnauthorized,
+  readBearerFromStorage,
+} from './tauri-commands/bearer';
 import { WEB_ROUTES, type RouteSpec } from './tauri-commands/web-routes';
 
 export { COMMANDS, type TauriCommand } from './tauri-commands/commands';
@@ -18,6 +22,7 @@ export {
   clearBearerFromStorage,
   readBearerFromStorage,
   ingestBearerFromUrl,
+  onUnauthorized,
 } from './tauri-commands/bearer';
 
 export const IS_TAURI_SHELL: boolean =
@@ -96,6 +101,42 @@ export function readApiBase(): string {
   return typeof injected === 'string' ? injected.replace(/\/+$/, '') : '';
 }
 
+/**
+ * 401 说明当前 bearer 缺失或已失效：清掉 localStorage 缓存并通知 store 切到令牌登录页。
+ * 只在 web 形态的 REST 响应上调用；Tauri 形态不经过这些 fetch。
+ */
+export function noteUnauthorizedResponse(res: Response): void {
+  if (res.status !== 401) return;
+  clearBearerFromStorage();
+  notifyUnauthorized();
+}
+
+export interface WebBearerCheck {
+  ok: boolean;
+  status: number;
+}
+
+/**
+ * 用候选令牌探一次受保护的 REST 端点（项目列表），判断它能否通过 `serve-web` 的 bearer 鉴权。
+ * 登录页在写入 localStorage 之前调用它；401 是预期结果，故不走 `noteUnauthorizedResponse`。
+ */
+export async function verifyWebBearer(token: string): Promise<WebBearerCheck> {
+  const spec = WEB_ROUTES[COMMANDS.projectsList];
+  if (!spec) {
+    throw new Error('projects_list 缺少 REST 路由：补 src/lib/tauri-commands/web-routes.ts。');
+  }
+  const res = await fetch(readApiBase() + spec.path({}), {
+    method: spec.method,
+    headers: {
+      'content-type': 'application/json',
+      authorization: `Bearer ${token}`,
+    },
+  });
+  const check = { ok: res.ok, status: res.status };
+  await res.body?.cancel();
+  return check;
+}
+
 async function webFetch<T>(
   method: RouteSpec['method'],
   path: string,
@@ -123,6 +164,7 @@ async function webFetch<T>(
     init.signal = options.signal;
   }
   const res = await fetch(readApiBase() + path, init);
+  noteUnauthorizedResponse(res);
   if (!res.ok) {
     // 两个分支都先赋值后使用，声明时不给初始值（`no-useless-assignment`）。
     let detail: string;

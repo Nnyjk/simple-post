@@ -28,6 +28,7 @@ import { createDynamicSlice } from './dynamic-slice';
 import { createUiSlice } from './ui-slice';
 import { createMcpSlice } from './mcp-slice';
 import { createUpdateSlice } from './update-slice';
+import { createAuthSlice } from './auth-slice';
 import type { DraftEndpoint } from './store-types';
 import type { EndpointDetail, ResourceNode } from '@/types/domain';
 import { saveLastProjectId, saveRememberedEnvironmentId } from './slices/ui-prefs';
@@ -41,15 +42,17 @@ import type { DynamicSlice } from './dynamic-slice';
 import type { UiSlice } from './ui-slice';
 import type { McpSlice } from './mcp-slice';
 import type { UpdateSlice } from './update-slice';
+import type { AuthSlice } from './auth-slice';
 
-/** 组合后的 AppState —— 七个切片的交集。 */
+/** 组合后的 AppState —— 八个切片的交集。 */
 export type AppState = BootstrapSlice &
   CrudSlice &
   DirtyTabsSlice &
   DynamicSlice &
   UiSlice &
   McpSlice &
-  UpdateSlice;
+  UpdateSlice &
+  AuthSlice;
 
 /**
  * 组合后的 Zustand store。各切片工厂拿到同一个 `(set, get, store)` 三元组，读写的都是同一个
@@ -63,6 +66,7 @@ export const useAppStore = create<AppState>()((set, get, store) => ({
   ...createUiSlice(set, get, store),
   ...createMcpSlice(set, get, store),
   ...createUpdateSlice(set, get, store),
+  ...createAuthSlice(set, get, store),
 }));
 
 /**

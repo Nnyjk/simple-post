@@ -10,7 +10,7 @@
  */
 import { Channel, invoke } from '@tauri-apps/api/core';
 
-import { COMMANDS, IS_TAURI_SHELL, readApiBase } from './tauri-commands';
+import { COMMANDS, IS_TAURI_SHELL, noteUnauthorizedResponse, readApiBase } from './tauri-commands';
 import { readBearerFromStorage } from './tauri-commands/bearer';
 import { UPLOAD_ROUTES, WEB_ROUTES } from './tauri-commands/web-routes';
 import { uploadForm } from './web-uploads';
@@ -165,6 +165,7 @@ async function readEnvelope<T>(
   onProgress: (progress: HttpTransferProgress) => void,
 ): Promise<T> {
   const response = await fetch(url, init);
+  noteUnauthorizedResponse(response);
   if (!response.ok) throw await httpFailure(response, url);
   if (response.body === null) throw new Error('发送进度流没有响应体');
 

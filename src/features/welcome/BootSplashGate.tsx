@@ -4,8 +4,9 @@
  * 不可见；用 HTML 上色能白得覆盖这段窗口。
  *
  * 于是只剩交接问题。React 一挂载就移除闪屏，只是把空白屏挪后几百毫秒 —— 那时 store 仍没有
- * 数据。故本闸等到应用真能显示点什么的第一个时刻：`loaded`（数据到了）或
- * `bootstrapError`（永远不会有，而横幅必须可读）。本闸由 `App.tsx` 挂载，不渲染任何东西。
+ * 数据。故本闸等到应用真能显示点什么的第一个时刻：`loaded`（数据到了）、
+ * `bootstrapError`（永远不会有，而横幅必须可读）或 `webAuthRequired`（401 后登录页接管）。
+ * 本闸由 `App.tsx` 挂载，不渲染任何东西。
  */
 import { useEffect } from 'react';
 import { useAppStore } from '@/stores/app-store';
@@ -13,8 +14,9 @@ import { useAppStore } from '@/stores/app-store';
 export function BootSplashGate() {
   const loaded = useAppStore((s) => s.loaded);
   const bootstrapError = useAppStore((s) => s.bootstrapError);
+  const webAuthRequired = useAppStore((s) => s.webAuthRequired);
 
-  const done = loaded || bootstrapError !== null;
+  const done = loaded || bootstrapError !== null || webAuthRequired;
 
   useEffect(() => {
     if (!done) return;
