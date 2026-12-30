@@ -418,8 +418,14 @@ fn a_configured_port_must_match_the_port_the_daemon_listens_on() {
 /// 端口写 `0` 时由操作系统分配，与记录里的那个数无关，故两者不该被比较。
 #[test]
 fn an_os_assigned_port_is_never_compared_with_the_recorded_one() {
-    let previous = McpHttpConfig::default();
-    let new = McpHttpConfig::default();
+    let previous = McpHttpConfig {
+        port: 0,
+        ..McpHttpConfig::default()
+    };
+    let new = McpHttpConfig {
+        port: 0,
+        ..McpHttpConfig::default()
+    };
     assert!(!requires_restart(
         &new,
         &previous,
@@ -507,7 +513,7 @@ fn the_order_of_the_allowlists_does_not_ask_for_a_restart() {
     assert!(!requires_restart(
         &new,
         &previous,
-        Some(live_entry(33143, None)),
+        Some(live_entry(previous.port, None)),
         BearerSource::None,
         None
     ));

@@ -54,6 +54,16 @@ fn guide() -> Value {
     json!({
         "purpose": "Build one interface spec with as few tool calls as possible.",
 
+        "invocation": {
+            "gatewayTool": "api_call",
+            "searchTool": "api_search",
+            "note": "tools/list exposes only api_search and api_call. Fetch schemas on demand with api_search({ query } or { names }), then run any tool below with api_call({ name: <tool>, arguments: <arguments> }). Direct tools/call with the underlying name also works.",
+            "example": {
+                "name": "project_create",
+                "arguments": { "name": "Demo", "if_exists": "reuse" }
+            }
+        },
+
         "fastPath": {
             "tool": "spec_upsert",
             "note": "One call lands the whole spec: the module, the collections on the path, the environment and the endpoint, in one transaction. Each part is found by name and created when missing, so a second call reuses them all; only if_exists=duplicate adds a second endpoint.",
@@ -140,7 +150,7 @@ fn guide() -> Value {
             }
         ],
 
-        "callNote": "The sequence above is the manual path, for when each step has to be its own call. spec_upsert does all of it in one call — use it unless a step has to be inspected or retried on its own.",
+        "callNote": "Run each step via api_call({ name: step.tool, arguments: step.arguments }). This is the manual path, for when each step has to be its own call. spec_upsert does all of it in one call — use it unless a step has to be inspected or retried on its own.",
 
         "endpointTemplate": {
             "module_id": "<模块 id>",

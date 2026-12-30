@@ -11,7 +11,7 @@ Claude Desktop、Cursor、Cline 等 AI 客户端可以直接读取并改写这�
 [![版本](https://img.shields.io/badge/version-v0.1.48-6366f1?style=flat-square)](https://github.com/Nnyjk/simple-post/releases)
 [![CI](https://github.com/Nnyjk/simple-post/actions/workflows/ci.yml/badge.svg)](https://github.com/Nnyjk/simple-post/actions/workflows/ci.yml)
 [![平台](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4?style=flat-square)](#)
-[![MCP 工具](https://img.shields.io/badge/MCP-48%20tools-8A2BE2?style=flat-square)](#mcp-server)
+[![MCP 工具](https://img.shields.io/badge/MCP-tool%20gateway-8A2BE2?style=flat-square)](#mcp-server)
 [![许可](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
 
 </div>
@@ -30,7 +30,7 @@ Claude Desktop、Cursor、Cline 等 AI 客户端可以直接读取并改写这�
 
 Simple Post 是一个 Windows 10/11 上的桌面 API 调试工具。接口树、请求构造与响应查看都在同一个应用里完成，业务数据保存在本机的 SQLite 文件中，不依赖任何 SaaS 后端。
 
-它与其它 API 客户端的主要差别是内置了一个 MCP Server。外部 AI 客户端通过 48 个 MCP 工具读取并修改接口定义、环境变量与模块地址，也可以直接发起请求。AI 读到的就是用户正在维护的那份数据。
+它与其它 API 客户端的主要差别是内置了一个 MCP Server。外部 AI 客户端通过两个常驻网关工具按需调用 48 个底层工具，读取并修改接口定义、环境变量与模块地址，也可以直接发起请求；底层工具的 schema 只在用到时拉取，不挤占会话上下文。AI 读到的就是用户正在维护的那份数据。
 
 ## 界面
 
@@ -71,6 +71,8 @@ Simple Post 是一个 Windows 10/11 上的桌面 API 调试工具。接口树、
 - 一次调用建好整条接口：给出模块、集合路径、环境与端点，缺的层级自动补齐，重复调用不会产生第二份；
 - 写入后被告知缺了什么：没有值的模块地址、环境里缺失的变量都会点名。
 
+工具清单只向客户端暴露 `api_search`（搜索底层工具、批量取参数 schema）和 `api_call`（按名称执行底层工具）两个入口，约 1.3 KB，不把 48 份接口参数表一次性塞进上下文。已有客户端若按旧习惯直接调用 `env_list`、`spec_upsert` 等底层工具名，也仍然可用。客户端统一通过 Streamable HTTP 直连 MCP 守护进程的 `/mcp` 端点，默认固定在本机 `http://127.0.0.1:4174/mcp`，无需安装或重编任何本地桥二进制，也不需要复制进程启动命令。
+
 写操作默认关闭。AI 要写数据，得先在设置里放开全局能力（只读 / 可写 / 完全访问），再按项目授权，两道都通过才生效；发起出站请求单独受控，只有完全访问才包含。所有改动落在这台机器的 SQLite 里，与界面看到的是同一份数据。
 
 ## 导入与导出
@@ -109,11 +111,7 @@ Rust 侧：`cargo build --release`（桌面应用与全部子命令）、`cargo 
 
 Windows 的卸载项与开始菜单快捷方式用 `simple-post`，安装路径不带空格。从旧名字装过来的机器要手动卸载一次旧版（`%LOCALAPPDATA%\Simple Post`），安装器不会代你迁移。
 
-MCP 桥接二进制 `simple-post-mcp` 只以编译产物发布，Releases 只有桌面安装包，crates.io 上也没有：
-
-```bash
-cargo install --path crates/simple-post-mcp
-```
+MCP 不需要安装任何额外程序：桌面安装包自带 `simple-post mcp` 守护进程（也可由设置页监管自动拉起），`simple-post-mcp` 只是内部 Rust 库 crate，不产出独立二进制。客户端直接通过 Streamable HTTP 连接守护进程。
 
 容器：
 
@@ -140,7 +138,7 @@ MCP 的端点是守护进程自己的监听端口，主端口上不提供 MCP。
 }
 ```
 
-客户端无需安装任何东西。要让端口固定下来，在「连接 → HTTP 服务配置」把「端口」填成具体数字（例如 4174），保存后重启「MCP 进程」。
+客户端无需安装任何东西。MCP 守护进程默认监听固定端口 `4174`（`http://127.0.0.1:4174/mcp`），跨重启地址不变；要换端口就在「连接 → HTTP 服务配置」改「端口」，保存后重启「MCP 进程」（填 `0` 才会退回由操作系统分配随机端口）。只支持 stdio 的客户端无法直接接入，需改用支持 Streamable HTTP 的客户端配置。
 
 ## 部署
 
@@ -269,7 +267,7 @@ sp.example.com {
 | Tauri 外壳与 CLI | `src-tauri/` | 桌面图形界面、`#[tauri::command]` 接口、clap 子命令分发。 |
 | 服务宿主 | `crates/simple-post-server/` | `serve-web` 的 REST 与单页应用、daemon 进程管理、端口登记、Bearer 鉴权、传输层 DTO。 |
 | 核心库 | `crates/simple-post-core/` | 领域模型、SQLite 数据访问、HTTP 执行器、流式连接（SSE / WebSocket）、权限，以及请求体、动态变量、OAuth2、路径参数、请求脚本、接口规格、模板、TLS 与 URL 模块。不依赖 Tauri 与 axum。 |
-| MCP 服务 | `crates/simple-post-mcp/` | JSON-RPC 2.0 派发（48 个工具）、axum HTTP daemon、标准输入输出桥接。 |
+| MCP 服务 | `crates/simple-post-mcp/` | JSON-RPC 2.0 派发（2 个网关工具 + 48 个底层工具）、无状态 axum Streamable HTTP daemon（纯库 crate）。 |
 | 导入导出 | `crates/simple-post-interchange/` | Postman 与 OpenAPI 的解析和生成。 |
 | 前端 | `src/` | React、Zustand、Tailwind、CodeMirror 6。 |
 

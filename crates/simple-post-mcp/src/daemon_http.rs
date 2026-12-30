@@ -1,6 +1,7 @@
-//! HTTP 模式 MCP daemon —— axum router + JSON-RPC 分发。
+//! Streamable HTTP 模式 MCP daemon —— axum router + JSON-RPC 分发。
 //!
-//! 手写的 JSON-RPC 2.0 over HTTP（无 SSE、无批处理）。
+//! 无状态 Streamable HTTP 子集：POST `/mcp`（含 `/mcp/`）回 `application/json`，通知回 `202`
+//! 空体，解析/批处理/协议版本错误回 HTTP 400 + JSON-RPC 错误，未挂 SSE 时 GET 回 `405`。
 //!
 //! ## 工具级错误为什么走 `result.isError` 而不是 JSON-RPC 的 `error`
 //!
@@ -11,8 +12,9 @@
 //!
 //! 所以本文件把两类失败分流：
 //!   * 工具 handler 的失败 → 合成 `result.isError: true`，永不走 `error`
-//!   * 信封级失败（JSON 解析不过、`jsonrpc != "2.0"`、method 未知、缺 `params.name`）
-//!     → `error`，因为此时还没有工具正文可读
+//!   * 信封级失败中，解析失败、`jsonrpc != "2.0"`、批处理数组与非法 `MCP-Protocol-Version`
+//!     请求头回 HTTP 400 + `error`；method 未知（`-32601`）与缺 `params.name`（`-32602`）
+//!     作为正常 JSON-RPC 响应体回 HTTP 200（请求已被受理，只是方法或参数不被接受）
 //!
 //! 代价：调用方在 JSON-RPC 边界上分不出传输级与工具级失败，故两类失败的区别要由调用方自己
 //! 从工具正文里读。
@@ -63,13 +65,15 @@ pub fn mounted_prefixes(config: &McpHttpConfig) -> Vec<String> {
     vec![path, DEFAULT_MCP_PATH.to_string()]
 }
 
-/// 挂在 `path` 上的三条 AI 客户端路由。
+/// 挂在 `path` 上的 AI 客户端路由：JSON-RPC 端点同时挂 `{path}` 与 `{path}/`，
+/// 避免客户端 URL 多带一个尾斜杠时拿到 axum 404。
 ///
 /// `path` 必须已归一（以 `/` 开头、不带尾斜杠）—— 走 [`McpHttpConfig::normalized_path`]。
 fn mcp_routes(path: &str) -> Router<Arc<AppState>> {
     let (json_rpc, healthz, tools) = route_paths(path);
     Router::new()
         .route(&json_rpc, post(handle_mcp_post))
+        .route(&format!("{json_rpc}/"), post(handle_mcp_post))
         .route(&healthz, get(handle_healthz))
         .route(&tools, get(handle_tools))
 }
@@ -220,41 +224,6 @@ pub fn check_access(
     Ok(())
 }
 
-/// `--transport=http` 本地桥的准入判定：只接回环 `Host`，且若带 `Origin` 必须也是回环
-/// HTTP(S) 源。
-///
-/// daemon 的 `McpHttpConfig` 白名单默认不允许任何带 `Origin` 的浏览器请求；本地桥是给
-/// 本机 curl / 测试客户端用的，因此缺省 `Origin` 放行、回环 `Origin` 放行，其余一律拒绝，
-/// 同时挡住 DNS rebinding（非回环 Host）与跨源浏览器脚本。
-pub fn check_loopback_bridge_access(
-    host_header: Option<&str>,
-    origin: Option<&str>,
-) -> Result<(), String> {
-    let host_ok = host_header.is_some_and(|raw| {
-        let host = host_name(raw);
-        !host.is_empty() && simple_post_core::domain::is_loopback_host(&host)
-    });
-    if !host_ok {
-        return Err(format!(
-            "host {:?} is not a loopback host",
-            host_header.unwrap_or("<none>")
-        ));
-    }
-    if let Some(raw) = origin {
-        let parsed = reqwest::Url::parse(raw.trim());
-        let allowed = parsed.is_ok_and(|url| {
-            matches!(url.scheme(), "http" | "https")
-                && url
-                    .host_str()
-                    .is_some_and(simple_post_core::domain::is_loopback_host)
-        });
-        if !allowed {
-            return Err(format!("origin {:?} is not a loopback origin", raw));
-        }
-    }
-    Ok(())
-}
-
 /// 403 用与其余后端一致的信封：`{ "error": { "code": "forbidden", "message": "..." } }`，
 /// `code` 是稳定契约，`message` 面向人。
 fn forbidden_response(message: String) -> Response {
@@ -329,33 +298,72 @@ pub struct ToolsListResponse {
 // `POST /mcp` —— JSON-RPC 2.0 请求入口
 // =========================================================================
 
-async fn handle_mcp_post(State(state): State<Arc<AppState>>, body: String) -> Response {
-    dispatch_mcp_request(state, body).await
+/// 服务端支持的 Streamable HTTP 协议版本；首元素为未识别请求版本时的回退版本。
+const SUPPORTED_PROTOCOL_VERSIONS: [&str; 4] =
+    ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+
+async fn handle_mcp_post(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    dispatch_mcp_request(state, &headers, &body).await
 }
 
-/// `handle_mcp_post` 的本体。对外暴露，好让 `serve-web` 形状在同一个 `/mcp` 路由
-/// 上复用完全相同的分发，而不必再挂一遍 daemon router（那会把 `/mcp` 前缀叠两次）。
-pub async fn dispatch_mcp_request(state: Arc<AppState>, body: String) -> Response {
-    let request: JsonRpcRequest = match serde_json::from_str(&body) {
+/// 无状态 Streamable HTTP 分发：POST 单条 JSON-RPC 对象回 `application/json`，通知回 `202`
+/// 空体；不支持 SSE 流（GET 由 axum 回 `405`），不支持 JSON-RPC 批处理（数组回 HTTP 400）。
+pub async fn dispatch_mcp_request(
+    state: Arc<AppState>,
+    headers: &HeaderMap,
+    body: &str,
+) -> Response {
+    if let Some(version) = headers
+        .get("mcp-protocol-version")
+        .and_then(|value| value.to_str().ok())
+    {
+        if !SUPPORTED_PROTOCOL_VERSIONS.contains(&version) {
+            return bad_request(json_rpc_error(
+                None,
+                -32600,
+                format!("unsupported MCP-Protocol-Version: {version}"),
+            ));
+        }
+    }
+
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return bad_request(json_rpc_error(None, -32700, "parse error".to_string()));
+    };
+    // Streamable HTTP（2025-03-26 起）已移除 JSON-RPC batching，只接受单条对象消息。
+    if !value.is_object() {
+        return bad_request(json_rpc_error(
+            None,
+            -32600,
+            "batch or non-object messages are not supported".to_string(),
+        ));
+    }
+    let request: JsonRpcRequest = match serde_json::from_value(value) {
         Ok(r) => r,
         Err(e) => {
-            return Json(json_rpc_error(None, -32700, format!("parse error: {e}"))).into_response();
+            return bad_request(json_rpc_error(
+                None,
+                -32600,
+                format!("invalid request: {e}"),
+            ))
         }
     };
 
     if request.jsonrpc != "2.0" {
-        return Json(json_rpc_error(
+        return bad_request(json_rpc_error(
             request.id,
             -32600,
             "jsonrpc must be \"2.0\"".to_string(),
-        ))
-        .into_response();
+        ));
     }
 
-    // JSON-RPC 2.0：缺 `id` 是 notification，服务端不得回响应体（成功与否都不能）。
-    // 显式 `"id": null` 仍是请求，因此反序列化要分清「缺席」与 `null`。
+    // 缺 `id` 是 notification，回 202 Accepted 且不带 body（官方 SDK 按 202 短路处理）。
+    // 显式 `"id": null` 仍是请求，反序列化靠 `deserialize_present_id` 分清「缺席」与 `null`。
     if request.id.is_none() {
-        return StatusCode::NO_CONTENT.into_response();
+        return StatusCode::ACCEPTED.into_response();
     }
 
     let response = match request.method.as_str() {
@@ -366,7 +374,7 @@ pub async fn dispatch_mcp_request(state: Arc<AppState>, body: String) -> Respons
         "resources/list" => JsonRpcResponse::ok(request.id, mcp::resources::list()),
         "resources/read" => handle_resources_read(request.id, request.params),
         // `notifications/*` 作为 notification 时早已在无 `id` 分支吞掉；带 `id` 调过来是
-        // 合法 JSON-RPC 请求，必须回一条结构化响应，而不是挂在这里 204 掉。
+        // 合法 JSON-RPC 请求，必须回一条结构化响应。
         "notifications/initialized" | "notifications/cancelled" => {
             JsonRpcResponse::ok(request.id, json!({}))
         }
@@ -374,6 +382,10 @@ pub async fn dispatch_mcp_request(state: Arc<AppState>, body: String) -> Respons
     };
 
     Json(response).into_response()
+}
+
+fn bad_request(response: JsonRpcResponse) -> Response {
+    (StatusCode::BAD_REQUEST, Json(response)).into_response()
 }
 
 fn deserialize_present_id<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
@@ -394,11 +406,19 @@ struct JsonRpcRequest {
     id: Option<Value>,
 }
 
-fn handle_initialize(id: Option<Value>, _params: Option<Value>) -> JsonRpcResponse {
+fn handle_initialize(id: Option<Value>, params: Option<Value>) -> JsonRpcResponse {
+    let requested = params
+        .as_ref()
+        .and_then(|p| p.get("protocolVersion"))
+        .and_then(Value::as_str);
+    let protocol_version = match requested {
+        Some(v) if SUPPORTED_PROTOCOL_VERSIONS.contains(&v) => v,
+        _ => SUPPORTED_PROTOCOL_VERSIONS[0],
+    };
     JsonRpcResponse::ok(
         id,
         json!({
-            "protocolVersion": "2024-11-05",
+            "protocolVersion": protocol_version,
             "capabilities": {
                 "tools": { "listChanged": false },
                 // resources 是**按需读**的静态说明：客户端在动手之前拉一次，

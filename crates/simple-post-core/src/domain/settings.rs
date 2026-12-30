@@ -151,10 +151,8 @@ impl Default for RequestSettings {
 pub struct McpHttpConfig {
     /// 绑定地址。`127.0.0.1` 即守护进程仅本机可达。
     pub host: String,
-    /// 监听端口。`0` 表示「由 OS 分配」——守护进程自己选定的端口随后经 `mcp.port` 记录公布。
-    ///
-    /// 非 0 时**就是这个端口**：MCP 进程按它监听，故 AI 客户端的配置文件里可以写死一个
-    /// 不随重启变化的地址。
+    /// 监听端口。默认 [`DEFAULT_MCP_PORT`]（4174），保证客户端 URL 跨重启不变；显式写 `0`
+    /// 才表示「由 OS 分配」，守护进程自己选定的端口随后经 `mcp.port` 记录公布。
     pub port: u16,
     /// JSON-RPC 端点的挂载路径。必须以 `/` 开头。
     pub path: String,
@@ -172,7 +170,7 @@ impl Default for McpHttpConfig {
     fn default() -> Self {
         Self {
             host: DEFAULT_MCP_HOST.to_string(),
-            port: 0,
+            port: DEFAULT_MCP_PORT,
             path: DEFAULT_MCP_PATH.to_string(),
             allow_remote: false,
             allowed_hosts: Vec::new(),
@@ -183,6 +181,8 @@ impl Default for McpHttpConfig {
 
 /// MCP HTTP 守护进程的默认监听地址——只监听回环地址。
 pub const DEFAULT_MCP_HOST: &str = "127.0.0.1";
+/// MCP Streamable HTTP 守护进程的默认固定监听端口，保证客户端 URL 跨重启不变。
+pub const DEFAULT_MCP_PORT: u16 = 4174;
 /// MCP JSON-RPC 端点的默认挂载路径。
 pub const DEFAULT_MCP_PATH: &str = "/mcp";
 

@@ -36,7 +36,7 @@ pub async fn mcp_capability_set(
     })?;
     Ok(McpCapabilityDto { policy: parsed })
 }
-/// 返回当前能力策略下可见的工具名称。
+/// 返回当前能力策略放行的底层工具名称（`tools/list` 本身只常驻网关工具）。
 #[tauri::command]
 pub async fn mcp_capability_list_tools(
     pool: tauri::State<'_, DbPool>,
@@ -46,9 +46,5 @@ pub async fn mcp_capability_list_tools(
         pool: pool.inner().clone(),
         started_at: Instant::now(),
     };
-    Ok(crate::mcp::tool_descriptors(&state)
-        .await
-        .into_iter()
-        .map(|t| t.name)
-        .collect())
+    Ok(crate::mcp::allowed_operation_names(&state).await)
 }

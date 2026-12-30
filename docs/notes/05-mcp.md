@@ -7,25 +7,23 @@
 
 ## 一句话结论
 
-`simple-post-mcp` 是**桥**，不是服务：它把 stdin 上的 JSON-RPC 逐行转发给运行中的 daemon（或在 `--transport=http` 下自己开一个小 axum），真正的裁决在 daemon 的 `mcp::dispatch`。工具总数实测 **48**，注册表 `tool_table()` 与能力表 `REQUIRED_CAPABILITY` 必须**双射**；两道门（全局能力档、逐项目权限）方向不同：Gate A 对没登记进能力表的工具**直接拒绝**（注册表 bug，不隐式放行）；Gate B 在逐项目权限行缺失时退回 `Permission::default() = ReadCall`——读类与 `ReadCall` 类工具照样能过，只有写工具要求的 `Full` 被拒。
+MCP 服务由独立的 daemon 进程（`mcp` 子命令）承载，对外只提供**无状态 Streamable HTTP**：AI 客户端经 HTTP 直连 daemon 的 `/mcp`（或 `/mcp/`）端点，`daemon_http.rs` 解析并分发到 `mcp::dispatch`，不存在 stdio 桥进程或独立桥二进制。`tool_table()` 共 **50** 条（48 个底层工具 + 2 个网关工具 `api_search` / `api_call`），与能力表 `REQUIRED_CAPABILITY` 必须**双射**；`tools/list` 只出 2 个网关工具；两道门（全局能力档、逐项目权限）方向不同：Gate A 对没登记进能力表的工具**直接拒绝**（注册表 bug，不隐式放行）；Gate B 在逐项目权限行缺失时退回 `Permission::default() = ReadCall`——读类与 `ReadCall` 类工具照样能过，只有写工具要求的 `Full` 被拒。
 
 ## 结构
 
 ```mermaid
 graph LR
-  C["MCP 客户端<br/>Claude Desktop / Cursor"] -->|stdio 逐行 JSON-RPC| B["simple-post-mcp（桥）<br/>main.rs → stdio_loop.rs"]
-  B -->|读 mcp.port，或 --url| D["daemon（独立端口）<br/>daemon_http.rs"]
-  D -->|POST /mcp| H["handle_mcp_post → dispatch_mcp_request"]
+  C["MCP 客户端<br/>Claude Code 等"] -->|Streamable HTTP POST /mcp| D["daemon（独立端口，默认 4174）<br/>daemon_http.rs"]
+  D -->|handle_mcp_post| H["dispatch_mcp_request → mcp::dispatch"]
   H -->|tools/call| G1["Gate A：required_capability + mcp.policy"]
   G1 -->|通过| T["ToolEntry.func（各 *_ops handler）"]
   T -->|Gate B：check_permission| P["agent_permissions 表"]
   D --- R["resources/list / read<br/>simple-post://spec-authoring"]
 ```
 
-- 桥的三种形态（`main.rs`）：默认 stdio；`--url` 指定地址；`--transport=http --port 4333` 自己起 axum 转发同一个 `WebClient`。没给 `--url` 时 `port_file::read_port()` 从 `mcp.port` 取端口——**主端口不提供 MCP**，拿它当默认只会连到 SPA 壳。
-- `tools/list` 在桥上还会被 `capability::filter_tools` 本地收窄一次（`--capability` / `SIMPLE_POST_MCP_CAPABILITY`）。这一层只收窄、不放宽，且**按名字后缀启发式**判定（`_create` / `_update` / `_delete` / `_set_` / `_move` / `_duplicate` + 显式列出的 `api_run_*`、`dynamic_var_resolve`），是第二份规则、只给「服务端已放开但仍不想让 AI 看见」的用户用。
-- `initialize` 报 `protocolVersion: "2024-11-05"`，`capabilities.tools.listChanged=false`、`resources.subscribe=false`；`notifications/initialized`、`notifications/cancelled` 直接 204。
-- 信封级失败走 JSON-RPC `error`（-32700 解析、-32600 `jsonrpc != "2.0"`、-32601 未知 method、-32602 缺 `params.name` / 未知 resource uri）；**工具级**失败走 `result.isError: true`，因为 LLM 必须读到正文才能恢复。
+- **端点与状态码**：`POST /mcp` 与 `POST /mcp/` 等价；无状态服务不挂 SSE 流，`GET /mcp` 回 `405`（官方 SDK 显式视为正常）。`initialize` 在 `["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"]` 内回显客户端的 `protocolVersion`，未识别的版本回 `2025-11-25`；请求若带 `MCP-Protocol-Version` 头且不在支持列表内，回 HTTP 400 + `-32600`。
+- **通知与错误状态码**：无 `id` 的通知回 `202` 空体（官方 `StreamableHTTPClientTransport` 按 202 短路返回）；JSON 解析失败回 HTTP 400 + `-32700`，批处理数组 / 非对象 / `jsonrpc != "2.0"` 回 HTTP 400 + `-32600`（Streamable HTTP 自 2025-03-26 起移除 JSON-RPC 批处理）；未知 method（`-32601`）与参数错误（`-32602`）回 HTTP 200 + JSON-RPC `error`。
+- 守护进程默认绑定 `127.0.0.1:4174`，回环且未开 `allow_remote` 时免 token（有 Host/Origin 守卫挡 DNS rebinding），远程暴露时强制 Bearer token（配置生成器已把 `mcpHttpBearer` 写进 `headers.Authorization`）。
 
 ## 工具数量与两张表
 
@@ -39,9 +37,10 @@ graph LR
 | `variable_fill` | 3 |
 | `response_parse` | 3 |
 | `dynamic_ops` | 7 |
-| 合计 | **48** |
+| `meta`（网关工具，不进 `api_search` 目录） | 2 |
+| 合计（`tools/list` 只出最后 2 个） | **50** |
 
-`REQUIRED_CAPABILITY` 也是 48 行，`mcp/mod_test.rs::registered_tool_count_matches_the_documented_figure` 把 `EXPECTED_TOOL_COUNT = 48` 钉死，`every_registered_tool_has_a_capability` 与反方向的 `every_capability_row_names_a_registered_tool` 保证双射。**加一个工具 = 同一个 commit 里改 `tool_table`（各 `*_ops::table()` + `REQUIRED_CAPABILITY` 一行），并更新这个常量与两份文档。**
+`REQUIRED_CAPABILITY` 也是 50 行，`mcp/mod_test.rs::registered_tool_count_matches_the_documented_figure` 把 `EXPECTED_TOOL_COUNT = 50` 钉死，`every_registered_tool_has_a_capability` 与反方向的 `every_capability_row_names_a_registered_tool` 保证双射。**加一个底层工具 = 同一个 commit 里改对应 `*_ops::table()` + `REQUIRED_CAPABILITY` 一行，并同步工具数常量与文档。**
 
 `endpoint_*` 的 9 个是：`list` / `get` / `history` / `search` / `create` / `update` / `delete` / `duplicate` / `move`。
 
@@ -49,7 +48,7 @@ graph LR
 
 **Gate A —— 全局能力档**（`preferences` 的 `mcp.policy`，线格式 `read_only` / `safe_write` / `full_access`，缺行 = `read_only`）。
 
-- `tools/list` 侧：`registry::tool_descriptors` 按 `policy.satisfies(capability)` 过滤，未分类工具不出现。
+- `tools/list` 侧：`registry::tool_descriptors` 恒只出两个网关工具（无旧版视图分支）；`api_search` 目录与 `allowed_operation_names` 按 `policy.satisfies(capability)` 过滤底层工具，未分类工具不出现。
 - `tools/call` 侧：`dispatch` 先用 `tool_table()` 找 handler（未知名字回 `NotFound`，**先于**能力门，否则会被掩盖成 `PermissionDenied`），再 `required_capability(name)` + `resolve_capability(pool)`（只读全局档，项目维度归 Gate B），缺行一律拒绝。
 - 排序：`Read < Create < Update < Delete`，`Send` 与 `Delete` 同级但**只有 `full_access` 覆盖 `Send`**——`safe_write` 不覆盖任何外发 HTTP。
 
@@ -70,11 +69,11 @@ graph LR
 
 ## `tools/list` 的体积预算
 
-`mcp/mod_test.rs::TOOLS_LIST_BUDGET_BYTES = 45_200`，量的是**紧凑序列化后的 UTF-8 字节**（与 axum `Json` 响应体一致），当前载荷 45 116 字节（45 054 字符），余量 84 字节。token 数用真实分词器量：记录里的 9_413 tokens 是对上一版 43 952 字节载荷量的，这一版换了 `responses` 字段后没有重新分词，别按旧比例推算。测试里的 `len * 100 / 471` 只是估算（字符数 ÷ 3 会高估约六成）。报告的 ignored 测试把紧凑版与缩进版都写到 `target/`，**分词器只能量紧凑那份**。超限的做法是把长规则搬进 `simple-post://spec-authoring`，不是放宽预算。
+`mcp/mod_test.rs::TOOLS_LIST_BUDGET_BYTES = 4_096`，量的是 `tool_descriptors`（网关工具清单）**紧凑序列化后的 UTF-8 字节**，当前实测 1 319 字节 / 2 条工具（原 48 工具清单为 49 129 字节）。底层工具 schema 由 `api_search` 按需返回，不进常驻预算。token 数用真实分词器量紧凑那份（`target/tools-list.json`），别按字符比例推算。超限的做法是把长规则搬进 `api_search` 按需返回或 `simple-post://spec-authoring`，不是放宽预算。
 
 ## 资源：`simple-post://spec-authoring`
 
-`resources.rs` 的 `guide()` 是**跨工具**的说明（一次调用形状、手动调用顺序、`endpoint_create` 全参数模板、响应里 `created` / `created_collections` / `missing` 的含义），刻意不塞进 48 条描述——它是按需读的。`resources/read` 认不出 uri 时回 `-32602`，而不是空 `contents`（空内容会被读成「这份资源是空的」）。`resources_test.rs` 是防过期网：指南点名的每个工具必须注册着，`endpointTemplate` 的每个键必须在 `endpoint_create` 的 schema 里，`spec_upsert` 的嵌套键也要能对上。
+`resources.rs` 的 `guide()` 是**跨工具**的说明（一次调用形状、手动调用顺序、`endpoint_create` 全参数模板、响应里 `created` / `created_collections` / `missing` 的含义），刻意不塞进 48 份底层工具描述——它是按需读的。`resources/read` 认不出 uri 时回 `-32602`，而不是空 `contents`（空内容会被读成「这份资源是空的」）。`resources_test.rs` 是防过期网：指南点名的每个工具必须注册着，`endpointTemplate` 的每个键必须在 `endpoint_create` 的 schema 里，`spec_upsert` 的嵌套键也要能对上。
 
 ## `spec_upsert` 的六条规则与 `if_exists` 四值
 
@@ -89,12 +88,12 @@ graph LR
 
 ## 线格式硬约束
 
-- **camelCase 三条输出路径**：`ToolDescriptor`（`inputSchema`，48 条逐一断言）、`CallToolResult`（`isError`，成功时**省略**该键）、`daemon_http::handle_tools_call` 失败分支的 `json!` 手写字面量（绕开了 serde 属性，`daemon_http_error_arm_types_the_spec_spelling` 源码扫描 `"isError": true`）。写成 snake_case 的症状是合规客户端静默忽略——功能测试全绿。
+- **camelCase 三条输出路径**：`ToolDescriptor`（`inputSchema`，注册表 50 条逐一断言）、`CallToolResult`（`isError`，成功时**省略**该键）、`daemon_http::handle_tools_call` 失败分支的 `json!` 手写字面量（绕开了 serde 属性，`daemon_http_error_arm_types_the_spec_spelling` 源码扫描 `"isError": true`）。写成 snake_case 的症状是合规客户端静默忽略——功能测试全绿。
 - **`preferences.value` 是 JSON 编码值**：`db::preferences::set` 做 `serde_json::to_string`，`get` 做 `from_str`。手工写入裸对象（`mcp.http_config`）在读取时解析失败并被报成错误，而不是静默退回默认（那会把一个局域网可达的 daemon 降级成 only-loopback）。
 
 ## 不变量
 
-1. `tool_table()` 与 `REQUIRED_CAPABILITY` **双射**，且数量 = 48（常量 + 三份文档一起改）。
+1. `tool_table()` 与 `REQUIRED_CAPABILITY` **双射**，注册表数量 = 50（48 底层 + 2 网关），`tools/list` 只出 2 个网关工具。
 2. 两道门的缺省方向都是**拒绝**：Gate A 缺行拒、Gate B 未知工具按 `Full` 要求。
 3. `tools/list` 与 `tools/call` 用**同一套**策略解析，故不复查清单直接调用的客户端也改不动任何东西。
 4. 线格式 camelCase：`inputSchema` / `isError`，三条输出路径都要对。

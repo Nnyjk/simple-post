@@ -30,12 +30,13 @@ fn test_state() -> Arc<AppState> {
     })
 }
 
-/// `tools/list` 覆盖每个已注册工具，含全部类别。主要回归网 —— 加了工具却忘了登记
-/// dispatch 表时它会抓到。
+/// 注册表覆盖每个底层类别与两个网关工具。加了工具却忘了登记 dispatch 表时它会抓到。
 #[test]
-fn tools_list_returns_all_registered_tools() {
+fn registry_covers_every_operation_family() {
     let names = registered_tool_names();
     assert!(!names.is_empty(), "no tools registered");
+    assert!(names.iter().any(|n| n == "api_search"));
+    assert!(names.iter().any(|n| n == "api_call"));
 
     // 抽查：每个类别至少一个工具。
     let has = |prefix: &str| names.iter().any(|n| n.starts_with(prefix));
@@ -81,19 +82,16 @@ fn every_registered_tool_has_a_capability() {
     );
 }
 
-/// 精确的工具总数，断言在一个文档能指着的地方。
-///
-/// `AGENTS.md` 与 `README.md` 都写着「48 tools」。上面的双射测试在「工具连同它的
-/// capability 行一起增删」时仍然绿，光靠它守不住这两个数字。改注册表的同一个 commit
-/// 里要改这个常量，同一个 commit 也应更新那两份文档。
-const EXPECTED_TOOL_COUNT: usize = 48;
+/// 注册表总数 = 48 个底层工具 + 2 个网关工具。`tools/list` 只出 2 个网关工具，
+/// 底层工具数由 `allowed_operation_names` 与设置页能力计数核对。
+const EXPECTED_TOOL_COUNT: usize = 50;
 
 #[test]
 fn registered_tool_count_matches_the_documented_figure() {
     assert_eq!(
         tool_table().len(),
         EXPECTED_TOOL_COUNT,
-        "tool count changed; update EXPECTED_TOOL_COUNT and the '48 tools' \
+        "tool count changed; update EXPECTED_TOOL_COUNT and the tool-count \
              claims in AGENTS.md and README.md"
     );
 }
@@ -113,119 +111,45 @@ fn every_capability_row_names_a_registered_tool() {
     );
 }
 
-/// `tools/list` 的体积有一个上限，理由是**它每一次会话都要付钱**。
-///
-/// 客户端在动手之前要先把整份清单读进上下文，于是 48 条描述符的每一个字节都乘以
-/// 「会话数」。详细的解释属于 `simple-post://spec-authoring` 那份按需读取的指南，
-/// 不属于这里：工具描述只说「这个参数是什么」，长篇的规则与例子放指南里。
-///
-/// **上限量的是字节**：载荷里含中文描述，`String::len()` 按 UTF-8 字节算，故同一份
-/// 载荷是 48 324 字节 / 48 条工具（`report_the_tools_list_size` 实测，上限 49 152）。
-/// 超限时把长说明移到 `simple-post://spec-authoring`，不要扩大工具描述。
-/// 「字符数 ÷ 3」会把字节高估六成，故量的口径只能是字节；上一版（43 952 字节）用真实
-/// 分词器量得 9 413 tokens，此后换了新字段，没有再分词，故这里只写字节数——要一个
-/// token 数字就重新量一次，不要按旧比例推算。
-///
-/// **上限对应哪几段契约。** 清单里有五段说明是地址配置、批量运行与调用历史带来的：
-/// `env_set_baseurl` 的 `rewrite` 参数、`spec_upsert` 的 environment 段、
-/// `api_call_endpoint` 的 `settings_override`，`api_run_collection` 的四个参数
-/// （目标集合 / 目标模块 / 这批按哪个环境 / 一批请求共用的出站旋钮），以及
-/// `endpoint_history` 的三个参数（读哪个接口 / 读几条 / 每段 body 给多少字符）。
-/// 契约里长的字段删不掉，于是当时的上限取 44 050。五段说明
-/// 都已压到一行：「目标二选一」「嵌套集合里的接口一并跑」「这批按哪个环境解析」
-/// 「`tls` 四个键是一组、整体取代端点自己那份」「最新的在前，默认 5 条，body 默认
-/// 2000 字」——每一条都是调用方不知道就会调错的那一条。
-///
-/// **上限这次为什么动。** 加 `endpoint_history` 时顶大了载荷：新工具的 schema 与描述
-/// 合计 577 字节，故上限从 43 400 提到 44 050，当时测量值是 43 952 字节 / 9 413
-/// tokens。
-///
-/// 加**响应定义**时又顶大了一次：`endpoint_create`、`endpoint_update` 与 `spec_upsert`
-/// 各多一段 `responses` 的 schema（同一条响应定义的属性表在三处各列一次，共约 1 000
-/// 字节），`endpoint_update` 的 `patch` 说明也多点了这个字段。同一次改动里把被
-/// `body_mode` 已经说过的分帧细节从 `body_content` 的说明里删掉（那些细节指南里也有一份），
-/// 净增 1 164 字节，故上限从 44 050 提到 45 200，新的测量值是 45 116 字节。
-///
-/// **余量**：当前载荷 49 129 字节，距上限 49 152 字节还有 23 字节。
-///
-/// **这份清单现在装了什么。** 48 条描述符里没有一条携带「服务 id」字段：地址住在
-/// （环境 × 模块）一格里，`env_set_baseurl` 按 `env_id` + `module_id` 写那一格。
-///
-/// **上限要动时怎么写。** 契约长大先把新加的那几段说明压到一行，压到一行还嫌长
-/// 再动上限；上限一动，就在同一次提交里写清是哪一段契约把载荷顶大了、新的测量值
-/// 是多少，否则下一个接手的人只看到一个数字，会以为这个上限是随手拍的。
-//
-// 2026-11-17：issue #12 把 `protocol` 与 `graphql` 契约加进 `endpoint_create`、
-// `endpoint_update` 与 `spec_upsert`（含 patch 的三态说明），紧凑载荷涨到 47 658 字节
-// （48 项工具，`report_the_tools_list_size` 实测）；上限随之上调到 48 KiB。
-// 2026-11-18：`api_run_request` 补上 `protocol`（四值枚举）与 `graphql`（query /
-// variables / operationName）的 schema，让之前被写死丢弃的协议真正可传；这一段的
-// schema + 说明把紧凑载荷再顶大 666 字节，到 48 324 字节 / 48 项，仍在 49 152 以内，
-// 故上限不再动。
-const TOOLS_LIST_BUDGET_BYTES: usize = 49_152;
+/// `tools/list` 每次会话都要进客户端上下文，故只量网关描述符的紧凑 UTF-8 字节数。
+/// 底层工具 schema 改由 `api_search` 按需返回，不计入这份常驻载荷。
+/// 网关清单当前实测 1 319 字节 / 2 条工具（`report_the_tools_list_size` 写出），上限取 4 KiB。
+/// 调上限时同步写清新的实测字节数；长规则继续放 `simple-post://spec-authoring` 按需读取。
+const TOOLS_LIST_BUDGET_BYTES: usize = 4_096;
 
-#[test]
-fn the_tools_list_payload_stays_under_its_budget() {
-    let descriptors: Vec<ToolDescriptor> = tool_table()
-        .iter()
-        .map(|e| ToolDescriptor {
-            name: e.name.to_string(),
-            description: e.description.to_string(),
-            input_schema: e.schema.clone(),
-        })
-        .collect();
-    // 紧凑序列化：真正上线的形状。`serde_json::to_string` 不加空格，与
-    // `tools/list` 响应里 axum 的 `Json` 响应体一致。
+#[tokio::test]
+async fn the_tools_list_payload_stays_under_its_budget() {
+    let state = test_state();
+    let descriptors = tool_descriptors(&state).await;
+    assert_eq!(descriptors.len(), 2, "tools/list 只出两个网关工具");
     let payload = serde_json::to_string(&descriptors).expect("描述符序列化成 JSON");
     assert!(
         payload.len() <= TOOLS_LIST_BUDGET_BYTES,
-        "tools/list 是 {} 字节（约 {} tokens），超过上限 {} 字节。\
-         详细的规则与例子放 `simple-post://spec-authoring` 那份指南，别往工具描述里塞。",
+        "tools/list 是 {} 字节，超过上限 {} 字节。详细规则放 api_search 按需取 schema 或 \
+         `simple-post://spec-authoring`。",
         payload.len(),
-        payload.len() * 100 / 471,
         TOOLS_LIST_BUDGET_BYTES
     );
 }
 
-/// 打印 `tools/list` 的体积与逐条分布，供调整描述时对照。
-///
-/// 这个测试不做断言，只报告数字，并把整份负载写到 `target/` 下，好让外面的分词器
-/// 量真实 token 数。用
-/// `cargo test -p simple-post-mcp -- --ignored --nocapture report_the_tools_list_size` 跑。
-///
-/// 写出**两份**：`tools-list.json` 是紧凑形式（真正上线的那份，也是上限量的那份），
-/// `tools-list.pretty.json` 是缩进形式（人读的）。**分词器要量紧凑那份** ——
-/// 缩进那份的字节数是紧凑那份的 1.7 倍，量它会得到一个与上限无关的数字。
-#[test]
+/// 打印 `tools/list` 网关描述符与 `api_search` 目录索引的字节数，并把网关负载写到
+/// `target/tools-list.json`（紧凑）与 `tools-list.pretty.json`（缩进）供分词器实测。
+/// 用 `cargo test -p simple-post-mcp -- --ignored --nocapture report_the_tools_list_size` 跑。
+#[tokio::test]
 #[ignore = "只在调整描述时手动跑：写 target/tools-list.json"]
-fn report_the_tools_list_size() {
-    let mut rows: Vec<(String, usize, usize)> = tool_table()
-        .iter()
-        .map(|e| {
-            let schema = serde_json::to_string(&e.schema).unwrap_or_default().len();
-            let description = e.description.len();
-            (e.name.to_string(), schema, description)
-        })
-        .collect();
-    rows.sort_by_key(|(_, schema, _)| std::cmp::Reverse(*schema));
-    let total_schema: usize = rows.iter().map(|(_, s, _)| *s).sum();
-    let total_description: usize = rows.iter().map(|(_, _, d)| *d).sum();
-    for (name, schema, description) in &rows {
-        println!("{name:28} schema {schema:6}  description {description:5}");
+async fn report_the_tools_list_size() {
+    let state = test_state();
+    let descriptors = tool_descriptors(&state).await;
+    for d in &descriptors {
+        let schema = serde_json::to_string(&d.input_schema)
+            .unwrap_or_default()
+            .len();
+        println!(
+            "{:28} schema {schema:6}  description {:5}",
+            d.name,
+            d.description.len()
+        );
     }
-    println!(
-        "TOTAL schema {total_schema} + description {total_description} = {}",
-        total_schema + total_description
-    );
-
-    let descriptors: Vec<ToolDescriptor> = tool_table()
-        .iter()
-        .map(|e| ToolDescriptor {
-            name: e.name.to_string(),
-            description: e.description.to_string(),
-            input_schema: e.schema.clone(),
-        })
-        .collect();
     // 紧凑形式：真正上线的形状，也是上限量的那份。
     let compact = serde_json::to_string(&descriptors).expect("描述符序列化成 JSON");
     let pretty = serde_json::to_string_pretty(&descriptors).expect("描述符序列化成 JSON");

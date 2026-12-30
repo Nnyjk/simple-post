@@ -83,18 +83,14 @@ enum Cmd {
         public_base_path: Option<String>,
     },
 
-    /// Run as MCP daemon (HTTP transport by default).
+    /// Run as Streamable HTTP MCP daemon.
     #[command(name = "mcp")]
     Mcp {
-        /// Only `http` is accepted: this daemon serves HTTP only. The
-        /// flag stays because both supervisors spawn `mcp` with it
-        /// spelled out; a real stdio mode is the separate
-        /// `simple-post-mcp` binary. Any other value exits 2.
-        #[arg(long, default_value = "http")]
-        transport: String,
-
-        /// Port for HTTP transport. `0` means OS-assigned.
-        #[arg(long, default_value_t = 0)]
+        /// Port for Streamable HTTP transport. Defaults to 4174; `0` means OS-assigned.
+        #[arg(
+            long,
+            default_value_t = simple_post_core::domain::DEFAULT_MCP_PORT
+        )]
         port: u16,
 
         /// Bind address. Use `0.0.0.0` to expose on the LAN.
@@ -153,7 +149,6 @@ fn main() {
         }),
 
         Cmd::Mcp {
-            transport,
             port,
             bind,
             path,
@@ -161,7 +156,6 @@ fn main() {
             allowed_hosts,
             allowed_origins,
         } => simple_post_server::cli::run_mcp(simple_post_server::cli::McpOptions {
-            transport,
             port,
             bind,
             path,
@@ -197,7 +191,7 @@ mod tests {
                 assert!(allowed_hosts.is_none());
                 assert!(allowed_origins.is_none());
                 assert_eq!(bind, "127.0.0.1");
-                assert_eq!(port, 0);
+                assert_eq!(port, simple_post_core::domain::DEFAULT_MCP_PORT);
                 assert_eq!(path, "/mcp");
                 assert!(!allow_remote);
                 // 以及 dispatch 分支施加的规范化。

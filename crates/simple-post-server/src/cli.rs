@@ -22,7 +22,6 @@ pub fn split_allow_list(raw: Option<String>) -> Vec<String> {
 
 /// `mcp` 子命令的全部开关。
 pub struct McpOptions {
-    pub transport: String,
     pub port: u16,
     pub bind: String,
     pub path: String,
@@ -49,7 +48,7 @@ pub fn run_mcp(opts: McpOptions) {
     let password = std::env::var("SIMPLE_POST_WEB_PASSWORD")
         .ok()
         .filter(|s| !s.trim().is_empty());
-    crate::run_mcp(opts.transport, opts.port, opts.bind, http_config, password);
+    crate::run_mcp(opts.port, opts.bind, http_config, password);
 }
 
 /// `serve-web` 的全部开关。
@@ -135,19 +134,4 @@ pub fn serve_web(opts: ServeWebOptions) {
         web_password,
         public_base_path,
     ));
-}
-
-/// CLI 子命令 `mcp-proxy` 的入口。proxy 是独立二进制
-/// （`simple-post-mcp[.exe]`）；用主二进制跑它几乎肯定是用户搞错了（PATH 不对、
-/// 快捷方式指错），故指路到正确的二进制并以非零退出，好让 CI 脚本能抓到。
-pub fn run_mcp_proxy() {
-    eprintln!(
-        "mcp-proxy is a separate binary:\n  \
-         - build it from source: cargo install --path crates/simple-post-mcp\n  \
-           (run that in the repository root; it installs the `simple-post-mcp` binary)\n  \
-         - the published release assets are desktop installers only, so that\n  \
-           binary is not among them\n  \
-         - or connect the client to the daemon over HTTP instead"
-    );
-    std::process::exit(2);
 }

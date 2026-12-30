@@ -54,7 +54,7 @@ pub use script::{
 };
 pub use settings::{
     is_loopback_host, McpHttpConfig, Permission, RequestSettings, TlsSettings, DEFAULT_MCP_HOST,
-    DEFAULT_MCP_PATH, MAX_RESPONSE_SIZE_KB,
+    DEFAULT_MCP_PATH, DEFAULT_MCP_PORT, MAX_RESPONSE_SIZE_KB,
 };
 pub use util::{
     default_project_color, double_option, json_scalar_to_text, now_ms, uid, uid_with_prefix,

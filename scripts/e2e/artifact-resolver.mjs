@@ -9,7 +9,7 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-export const WORKSPACE_BINARY_NAMES = Object.freeze(['simple-post', 'simple-post-mcp']);
+export const WORKSPACE_BINARY_NAMES = Object.freeze(['simple-post']);
 export const DEFAULT_WORKSPACE_ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)));
 
 export class ArtifactResolutionError extends Error {

@@ -44,6 +44,14 @@ fn every_tool_the_guide_names_is_registered() {
 
     let registered = tool_table().iter().map(|e| e.name).collect::<Vec<_>>();
 
+    for key in ["gatewayTool", "searchTool"] {
+        let tool = guide["invocation"][key].as_str().expect("tool name");
+        assert!(
+            registered.contains(&tool),
+            "指南点名了未注册的网关工具 `{tool}`"
+        );
+    }
+
     let mut named = Vec::new();
     for call in guide["calls"].as_array().expect("calls") {
         let tool = call["tool"].as_str().expect("tool name");

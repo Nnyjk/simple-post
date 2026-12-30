@@ -89,7 +89,7 @@ const SECTION_META: Record<
   },
   connection: {
     title: '连接',
-    description: 'stdio 模式 · 供 Claude Desktop、Cursor 等调用',
+    description: 'Streamable HTTP · 供 Claude Code 等 AI 客户端调用',
     icon: <Cpu className="h-3.5 w-3.5" />,
   },
   appearance: {

@@ -41,11 +41,11 @@
 | 术语 | 它到底是什么 | 别和什么混 |
 | --- | --- | --- |
 | daemon | MCP 守护进程：**子进程**，监听自己的端口（`mcp.http_config`），读写同一份 `store.db` | 主服务（4173 的 REST+SPA）；主端口没有 `/mcp` |
-| `mcp.port` | 数据目录里的端口记录文件（`pid`/`port`/`bind`/`started_at`/`data_dir`/`version`/`config_fingerprint`），stdio 桥靠它发现端口 | 「配置里的端口」；记录是**已经跑起来的那个** daemon 的自述 |
-| `capability` | 全局能力：`Capability::{Read, Create, Update, Delete, Send}`，由 `registry.rs::REQUIRED_CAPABILITY` 逐工具声明 | `CapabilityPolicy`（用户三档：read_only / safe_write / full_access）与 `CapabilityOverride`（`--capability` 本地只收窄） |
+| `mcp.port` | 数据目录里的端口记录文件（`pid`/`port`/`bind`/`started_at`/`data_dir`/`version`/`config_fingerprint`），供监管者做端口登记与配置指纹判定 | 「配置里的端口」；记录是**已经跑起来的那个** daemon 的自述 |
+| `capability` | 全局能力：`Capability::{Read, Create, Update, Delete, Send}`，由 `registry.rs::REQUIRED_CAPABILITY` 逐工具声明 | `CapabilityPolicy`（用户三档：read_only / safe_write / full_access） |
 | `permission` | 逐项目授权：`Permission::{Read, ReadCall, Full}`，存在 `agent_permissions` 表 | capability；两道门取**更严**的一项，不是二选一 |
 | tool descriptor | 发给客户端的工具清单项，线格式是 `inputSchema` / `isError`（camelCase） | 工具 handler；descriptor 写错 snake_case 会让所有工具在合规客户端里变成「无参数」 |
-| stdio bridge | `simple-post-mcp` 二进制：stdin/stdout 的 JSON-RPC ↔ HTTP `/mcp` | `simple-post mcp`（守护进程本身） |
+| Streamable HTTP | MCP 客户端与 daemon 之间的唯一传输：客户端 `POST /mcp`（或 `/mcp/`）收发 JSON，通知回 `202` | `mcp` 子命令的守护进程本身；主端口 4173 不提供 `/mcp` |
 
 ### 前端
 
@@ -105,4 +105,4 @@
 
 ## 文档与实现不一致
 
-暂无未闭环项（术语定义与代码一致；AGENTS.md 的工具计数已同步对齐 48 条）。
+暂无未闭环项（术语定义与代码一致；AGENTS.md 的工具计数为 2 个网关工具 + 48 个底层工具）。

@@ -16,7 +16,6 @@ use super::McpDaemonHandle;
 pub(super) fn daemon_cli_args(port: u16, config: &McpHttpConfig) -> Vec<String> {
     let mut args = vec![
         "mcp".to_string(),
-        "--transport=http".to_string(),
         format!("--port={port}"),
         format!("--bind={}", config.host),
         format!("--path={}", config.normalized_path()),

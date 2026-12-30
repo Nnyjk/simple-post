@@ -4,8 +4,8 @@
 //!   终止进程，而宿主（MCP 守护进程）正替别人握着连接。rquickjs 的 `Result` 必须显式处理，
 //!   错误一律变成 [`ScriptFailure`]。
 //!
-//! - **这里不得写 stdout。** `simple-post-mcp` 的 stdout 只允许 JSON-RPC 帧，而本模块被它链接。
-//!   `console.log` 走内存里的日志数组，不碰任何进程输出。
+//! - **这里不得写 stdout。** 本模块被 MCP 守护进程链接，守护进程 stdout 留给结构化输出；
+//!   日志与 panic 走 stderr。`console.log` 走内存里的日志数组，不碰任何进程输出。
 //!
 //! - 引擎实例**不跨线程**（`Runtime` / `Context` 非 `Send`），故整条脚本链在一个
 //!   `spawn_blocking` 闭包里跑完，见 [`super::run`]。

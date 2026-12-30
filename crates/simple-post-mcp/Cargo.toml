@@ -1,6 +1,6 @@
 [package]
 name = "simple-post-mcp"
-description = "MCP server module (axum-based JSON-RPC tool dispatcher) + standalone CLI binary for Simple Post"
+description = "MCP server module (Streamable HTTP daemon + JSON-RPC tool dispatcher) for Simple Post"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,10 +12,6 @@ publish = false
 name = "simple_post_mcp"
 path = "src/lib.rs"
 
-[[bin]]
-name = "simple-post-mcp"
-path = "src/main.rs"
-
 [dependencies]
 simple-post-core = { path = "../simple-post-core" }
 
@@ -24,9 +20,6 @@ serde_json = { workspace = true }
 serde_json_path = { workspace = true }
 tokio = { workspace = true }
 tracing = { workspace = true }
-tracing-subscriber = { workspace = true }
-thiserror = { workspace = true }
-clap = { workspace = true }
 reqwest = { workspace = true }
 # `r2d2` / `r2d2_sqlite` are only touched by `#[cfg(test)]` code: the in-memory pool
 # in `src/daemon_http_test.rs`. Production paths take the pool type from

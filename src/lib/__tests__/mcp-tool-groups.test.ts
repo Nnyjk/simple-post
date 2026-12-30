@@ -3,11 +3,12 @@ import assert from 'node:assert/strict';
 import { groupTools, OTHER_GROUP_KEY } from '@/lib/mcp-tool-groups';
 
 /**
- * daemon 今天实际注册的 48 个工具。逐字照抄（而非推导）是有意的：给 Rust 注册表加了
- * 工具却没教 `groupTools` 它的前缀时，它会变成一条失败的「其他」断言，而不是表格里
- * 悄悄少一行。
+ * daemon 注册表里的 50 个名字（2 个网关工具 + 48 个底层工具）。逐字照抄（而非推导）是有意的：
+ * 给 Rust 注册表加了工具却没教 `groupTools` 它的前缀时，它会变成一条失败的「其他」断言。
  */
 const REGISTERED_TOOLS = [
+  'api_search',
+  'api_call',
   'spec_upsert',
   'env_list',
   'env_get_default',
@@ -69,6 +70,7 @@ test('groupTools: every registered tool lands in its prefix family', () => {
     `未归类: ${JSON.stringify(groups.find((g) => g.key === OTHER_GROUP_KEY)?.items)}`,
   );
   assert.deepEqual(keys, [
+    'gateway',
     'spec',
     'env',
     'project',
@@ -85,6 +87,7 @@ test('groupTools: per-family counts match the registry', () => {
     groupTools(REGISTERED_TOOLS).map((g) => [g.key, g.items.length]),
   );
   assert.deepEqual(byKey, {
+    gateway: 2,
     spec: 1,
     env: 7,
     project: 5,
@@ -94,7 +97,7 @@ test('groupTools: per-family counts match the registry', () => {
     dynamic: 7,
     api: 9,
   });
-  assert.equal(groupTools(REGISTERED_TOOLS).flatMap((g) => g.items).length, 48);
+  assert.equal(groupTools(REGISTERED_TOOLS).flatMap((g) => g.items).length, 50);
 });
 
 test('groupTools: no tool is dropped or duplicated', () => {

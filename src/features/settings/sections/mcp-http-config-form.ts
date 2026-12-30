@@ -15,7 +15,7 @@ export { isLoopbackHost } from '@/lib/loopback-host';
 /** 服务端默认值。镜像 Rust 侧，保证首屏不会是空白。 */
 export const DEFAULT_MCP_HTTP_CONFIG: McpHttpConfig = {
   host: '127.0.0.1',
-  port: 0,
+  port: 4174,
   path: '/mcp',
   allowRemote: false,
   allowedHosts: [],

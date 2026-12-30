@@ -16,6 +16,7 @@
 //!     variable_fill.rs  ← api_resolve_template / endpoint / validate 变量解析
 //!     response_parse.rs ← api_parse_response / diff / extract_jsonpath 响应解析
 //!     dynamic_ops.rs    ← 动态变量 7 个
+//!     meta.rs           ← 网关工具 api_search / api_call（tools/list 只出这两个）
 //! ```
 //!
 //! 这层只管分派与 JSON-RPC 信封，不定义域概念：域类型、DB、HTTP 执行、变量解析、响应解析与
@@ -26,6 +27,7 @@ pub mod dynamic_ops;
 pub mod env_ops;
 pub mod http_ops;
 pub(crate) mod key_value;
+mod meta;
 pub mod project_ops;
 pub mod resources;
 pub mod response_parse;
@@ -45,7 +47,8 @@ pub use protocol::{
     CallToolContent, CallToolResult, JsonRpcError, JsonRpcResponse, ToolDescriptor, ToolFn,
 };
 pub use registry::{
-    registered_tool_names, required_capability, tool_descriptors, REQUIRED_CAPABILITY,
+    allowed_operation_names, registered_tool_names, required_capability, tool_descriptors,
+    REQUIRED_CAPABILITY,
 };
 pub use state::{serve_http, AppState};
 
@@ -98,6 +101,10 @@ macro_rules! tool_fn {
 #[cfg(test)]
 #[path = "mod_test.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "meta_test.rs"]
+mod meta_tests;
 
 #[cfg(test)]
 #[path = "env_resolve_test.rs"]

@@ -58,7 +58,8 @@ export function DaemonRestartDialog({
       }
     >
       <p className="text-xs text-muted-foreground">
-        重启后 MCP server 会重新注册 stdio 接口；如果持续异常，请检查后端日志或代理二进制路径。
+        重启后 MCP 守护进程会在配置端口重新提供 Streamable HTTP
+        接口；如果持续异常，请检查后端日志或端口占用。
       </p>
     </Dialog>
   );

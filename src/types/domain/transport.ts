@@ -89,8 +89,8 @@ export interface ResponseHistoryEntry {
  * Streamable-HTTP MCP 监听器的持久化配置，对应 Rust 的 `McpHttpConfig`
  * （`#[serde(rename_all = "camelCase")]`）。两处含义超出类型本身：
  *
- * - `port: 0` = 交给 OS 分配。不固化成具体数字：每次重启都变的端口不能写进 AI 客户端的
- *   配置文件（见 AGENTS.md「MCP client must not hardcode a daemon port」）。
+ * - `port` 默认 `4174`（固定端口），AI 客户端的 HTTP URL 跨重启不变；显式写 `0` 才表示
+ *   交给 OS 分配临时端口（此时地址随重启变化）。
  * - `allowRemote` 是 `host` 之外的第二道闸：绑了非回环地址而不开它，监听就暴露到局域网，
  *   下面的白名单字段只在开启时才有意义。
  */
